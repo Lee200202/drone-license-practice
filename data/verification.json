@@ -1,0 +1,10 @@
+{
+  "checkedAt": "2026-12-03",
+  "questions": 388,
+  "options": 1552,
+  "answers": 388,
+  "normalization": "Ignore layout whitespace only; all other characters must match.",
+  "result": "PASS",
+  "pdfSha256": "a8192215709d387c29b8b497ce1b9a793bce33ee4cf571b465d6f044a72aa044",
+  "odtSha256": "c346e809b019052506616eb6c25c4a2fda39e816da51ab4ce7942d7a7858f289"
+}
