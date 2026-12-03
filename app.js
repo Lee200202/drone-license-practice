@@ -44,7 +44,7 @@ function chapterOptions() {
   return `<option value="all">全部章節</option>${bank.chapters.map(c => `<option value="${c.id}">${escape(c.title)}（${c.count} 題）</option>`).join('')}`;
 }
 function practice() {
-  return `${pageHead('快速練習')}${resumeBanner()}<form id="practice-form" class="card settings"><div class="form-grid"><div class="form-field"><label for="practice-chapter">章節</label><select id="practice-chapter" name="chapter">${chapterOptions()}</select></div><div class="form-field"><label for="practice-difficulty">難度 <small>本站估計</small></label><select id="practice-difficulty" name="difficulty"><option value="all">不限難度</option><option value="easy">簡單 · 直接辨識</option><option value="basic">基礎 · 觀念理解</option><option value="hard">困難 · 條件比較</option></select></div></div><fieldset class="form-field" style="border:0;padding:0;margin-inline:0"><legend class="form-label">題目範圍</legend><div class="choice-row"><label><input type="radio" name="scope" value="new" checked><span>只練未作答題</span></label><label><input type="radio" name="scope" value="all"><span>包含已作答題</span></label></div></fieldset><div class="form-field"><label for="practice-count">練習題數</label><div class="count-input"><input type="number" id="practice-count" name="count" min="1" max="388" step="1" value="10" required><span>題</span><button type="button" data-action="all-count">全部</button></div></div><p id="pool-info" class="pool-info" role="status"></p><button class="primary wide" id="practice-start" type="submit">開始練習</button><p class="fine settings-note">題目與選項隨機排列 · 難度非官方分級</p></form>`;
+  return `${pageHead('快速練習')}${resumeBanner()}<form id="practice-form" class="card settings"><div class="form-grid"><div class="form-field"><label for="practice-chapter">章節</label><select id="practice-chapter" name="chapter">${chapterOptions()}</select></div><div class="form-field"><label for="practice-difficulty">難度 <small>本站估計</small></label><select id="practice-difficulty" name="difficulty"><option value="all">不限難度</option><option value="easy">簡單 · 直接辨識</option><option value="basic">基礎 · 觀念理解</option><option value="hard">困難 · 條件比較</option></select></div></div><fieldset class="form-field" style="border:0;padding:0;margin-inline:0"><legend class="form-label">題目範圍</legend><div class="choice-row"><label><input type="radio" name="scope" value="new" checked><span>只練未作答題</span></label><label><input type="radio" name="scope" value="all"><span>包含已作答題</span></label><label><input type="radio" name="scope" value="wrong"><span>錯題練習</span></label></div></fieldset><div class="form-field"><label for="practice-count">練習題數</label><div class="count-input"><input type="number" id="practice-count" name="count" min="1" max="388" step="1" value="10" required><span>題</span><button type="button" data-action="all-count">全部</button></div></div><p id="pool-info" class="pool-info" role="status"></p><button class="primary wide" id="practice-start" type="submit">開始練習</button><p class="fine settings-note">題目與選項隨機排列 · 難度非官方分級</p></form>`;
 }
 function exam() {
   return `${pageHead('模擬測驗', '準備好了，就完整練一次。')}${resumeBanner()}<div class="card settings"><span class="pill">普通操作證 · 學科</span><ul class="rule-list"><li><span>題數</span><strong>20 題 · 四選一</strong></li><li><span>時間</span><strong>30 分鐘</strong></li><li><span>配分</span><strong>每題 5 分 · 滿分 100 分</strong></li><li><span>及格</span><strong>80 分 · 答對 16 題</strong></li></ul><p class="hint">開始後持續計時，時間到自動交卷。交卷前可修改答案，交卷後查看成績。</p><p class="fine">本站從完整題庫隨機抽 20 題，並非民航局正式考試系統；章節抽題比例未宣稱與正式考試相同。</p><button class="primary wide" data-action="start-exam">開始 30 分鐘測驗</button></div>`;
@@ -162,7 +162,7 @@ function tutorialSteps() {
   if(route()==='practice') return [
     ['#practice-chapter','先選章節','點這個選單，選整份題庫或單一章節。'],
     ['#practice-count','在這裡選題數','輸入想練幾題，或按「全部」。'],
-    ['#practice-form fieldset','要不要重複舊題？','選「只練未作答題」，或把做過的題目一起抽入。'],
+    ['#practice-form fieldset','選擇題目範圍','可選未作答題、包含已作答題，或只練歷史錯題。'],
     ['#practice-difficulty','挑選難度','在這裡選簡單、基礎或困難；這是本站估計。'],
     ['#practice-start','點這裡開始','題目與選項會隨機排列，作答後立即顯示答案。']
   ];
@@ -268,7 +268,7 @@ main.addEventListener('submit',e => {
   e.preventDefault(); const form = new FormData(e.target), pool=currentPracticePool();
   const count=Number(form.get('count'));
   if(!Number.isInteger(count)||count<1||count>388) return;
-  start(pool,'practice',Math.min(count,pool.length));
+  start(pool,'practice',Math.min(count,pool.length),form.get('scope')==='wrong'?'wrong':'normal');
 });
 main.addEventListener('input',e => {
   if (e.target.id === 'practice-count') { updatePoolInfo();return; }

@@ -76,6 +76,28 @@ test('wrong count persists after a correct retry, with exact frequency buckets',
   assert.deepEqual(wrongDistribution(snapshot),wrongDistribution(stats));
   assert.deepEqual(updateStats(stats,q,undefined),stats);
 });
+test('wrong practice uses historical wrong questions with chapter, difficulty and count filters',()=>{
+  const questions=bank.questions;
+  const hard=questions.find(q=>q.chapter===2&&difficulty.questions[q.id].level==='hard');
+  const easy=questions.find(q=>q.chapter===2&&difficulty.questions[q.id].level==='easy');
+  const other=questions.find(q=>q.chapter===1);
+  const correctOnly=questions.find(q=>q.chapter===3);
+  const stats={
+    [hard.id]:{attempts:3,wrong:2,lastWrong:false},
+    [easy.id]:{attempts:1,wrong:1,lastWrong:true},
+    [other.id]:{attempts:1,wrong:1,lastWrong:true},
+    [correctOnly.id]:{attempts:1,wrong:0,lastWrong:false}
+  };
+  const filters={scope:'wrong',chapter:'all',difficulty:'all'};
+  const allWrong=practicePool(questions,stats,difficulty.questions,filters);
+  assert.equal(allWrong.length,3);
+  assert.ok(allWrong.some(q=>q.id===hard.id),'correct retries retain their historical wrong status');
+  assert.equal(makeSession(allWrong,'practice',2).ids.length,2);
+  assert.equal(makeSession(allWrong,'practice',10).ids.length,3);
+  filters.chapter='2';filters.difficulty='hard';
+  assert.deepEqual(practicePool(questions,stats,difficulty.questions,filters).map(q=>q.id),[hard.id]);
+  assert.deepEqual(practicePool(questions,{},difficulty.questions,filters),[]);
+});
 test('shuffled choices retain their original answer identity across all questions and reloads',()=>{
   const session=makeSession(bank.questions,'practice',388);
   const original=new Map(bank.questions.map(q=>[q.id,q]));

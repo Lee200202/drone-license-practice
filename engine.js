@@ -37,6 +37,7 @@ export function practicePool(questions, stats, difficulty, filters) {
   return questions.filter(q =>
     (filters.chapter === 'all' || q.chapter === Number(filters.chapter)) &&
     (filters.scope !== 'new' || !(stats[q.id]?.attempts > 0)) &&
+    (filters.scope !== 'wrong' || stats[q.id]?.wrong > 0) &&
     (filters.difficulty === 'all' || difficulty[q.id]?.level === filters.difficulty));
 }
 export function updateStats(stats, question, answer) {
