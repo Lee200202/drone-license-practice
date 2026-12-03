@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { makeSession, grade, remainingSeconds, validSession, shuffle } from '../engine.js';
+import { makeSession, grade, remainingSeconds, validSession, shuffle, practicePool, updateStats, wrongDistribution } from '../engine.js';
 const bank = JSON.parse(readFileSync(new URL('../data/questions.json',import.meta.url)));
 test('bank has complete chapters, distinct IDs and four choices per question',()=>{
   assert.equal(bank.questions.length,388);
@@ -41,4 +41,58 @@ test('damaged saved sessions are rejected',()=>{
   assert.equal(validSession(null,bank.questions),false);
   const s = makeSession(bank.questions,'exam',20,1000);
   s.ids[0]='missing'; assert.equal(validSession(s,bank.questions),false);
+});
+const difficulty=JSON.parse(readFileSync(new URL('../data/difficulty.json',import.meta.url)));
+test('each official question has one separate difficulty estimate and reason',()=>{
+  assert.equal(Object.keys(difficulty.questions).length,388);
+  const counts={easy:0,basic:0,hard:0};
+  for(const q of bank.questions) {
+    const d=difficulty.questions[q.id];
+    assert.ok(d.level in counts); assert.ok(d.reason.length>0); counts[d.level]++;
+  }
+  assert.deepEqual(counts,{easy:153,basic:114,hard:121});
+});
+test('new questions exclude answered items while all mode includes them; filters intersect',()=>{
+  const stats={'1-1':{attempts:1,wrong:0},'2-1':{attempts:1,wrong:1}};
+  const filters={chapter:'all',scope:'new',difficulty:'all'};
+  assert.equal(practicePool(bank.questions,stats,difficulty.questions,filters).length,386);
+  filters.scope='all'; assert.equal(practicePool(bank.questions,stats,difficulty.questions,filters).length,388);
+  filters.chapter='2';filters.difficulty='hard';filters.scope='new';
+  const out=practicePool(bank.questions,stats,difficulty.questions,filters);
+  assert.ok(out.length>0); assert.ok(out.every(q=>q.chapter===2&&difficulty.questions[q.id].level==='hard'&&!stats[q.id]));
+  const allSeen=Object.fromEntries(bank.questions.map(q=>[q.id,{attempts:1,wrong:0}]));
+  assert.deepEqual(practicePool(bank.questions,allSeen,difficulty.questions,{chapter:'all',scope:'new',difficulty:'all'}),[]);
+});
+test('wrong count persists after a correct retry, with exact frequency buckets',()=>{
+  const q=bank.questions[0]; let stats={};
+  stats=updateStats(stats,q,(q.answer+1)%4);
+  stats=updateStats(stats,q,(q.answer+2)%4);
+  stats=updateStats(stats,q,q.answer);
+  assert.deepEqual(stats[q.id],{attempts:3,wrong:2,lastWrong:false,lastAnswer:q.answer});
+  for(let i=1;i<4;i++) for(let j=0;j<i;j++) stats=updateStats(stats,bank.questions[i],(bank.questions[i].answer+1)%4);
+  assert.deepEqual(wrongDistribution(stats),{counts:[1,2,1],times:8,pending:3,total:4});
+  assert.deepEqual(wrongDistribution(stats,[q.id]),{counts:[0,1,0],times:2,pending:0,total:1});
+  const snapshot=JSON.parse(JSON.stringify(stats));
+  assert.deepEqual(wrongDistribution(snapshot),wrongDistribution(stats));
+  assert.deepEqual(updateStats(stats,q,undefined),stats);
+});
+test('shuffled choices retain their original answer identity across all questions and reloads',()=>{
+  const session=makeSession(bank.questions,'practice',388);
+  const original=new Map(bank.questions.map(q=>[q.id,q]));
+  let shuffled=0;
+  for(const id of session.ids) {
+    const q=original.get(id),order=session.optionOrder[id];
+    assert.deepEqual([...order].sort(),[0,1,2,3]);
+    const displayIndex=order.indexOf(q.answer);
+    session.answers[id]=order[displayIndex];
+    assert.equal(q.options[order[displayIndex]],q.options[q.answer]);
+    if(order.join('')!=='0123')shuffled++;
+  }
+  assert.ok(shuffled>0);
+  const saved=JSON.parse(JSON.stringify(session));
+  assert.ok(validSession(saved,bank.questions));
+  assert.deepEqual(saved.optionOrder,session.optionOrder);
+  assert.equal(grade(saved,bank.questions).score,100);
+  saved.optionOrder[saved.ids[0]]=[0,0,2,3];
+  assert.equal(validSession(saved,bank.questions),false);
 });

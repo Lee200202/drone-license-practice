@@ -1,12 +1,13 @@
-import { makeSession, remainingSeconds, grade, validSession } from './engine.js';
+import { makeSession, remainingSeconds, grade, validSession, shuffle, practicePool, updateStats, wrongDistribution } from './engine.js';
 
 const $ = (s) => document.querySelector(s);
 const main = $('#main');
 const KEY = 'preflight-v1';
 const escape = (s) => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let bank, lookup, session = null, state = {}, storageOK = true, tutorialStep = 0;
-let bankPage = 1, bankQuery = '', bankChapter = 'all', bankWrong = false, reviewWrong = false;
+let bank, lookup, difficulty, session = null, state = {}, storageOK = true, tutorialStep = 0;
+let bankPage = 1, bankQuery = '', bankChapter = 'all', bankWrong = false, reviewWrong = false, frequency = 'all';
 let lastRoute = '', noticeTimer;
+let tourActive=false, tourRoute='', tourTarget=null, tourFrame=0;
 
 function read() {
   try { return JSON.parse(localStorage.getItem(KEY)) || {}; }
@@ -43,12 +44,34 @@ function chapterOptions() {
   return `<option value="all">全部章節</option>${bank.chapters.map(c => `<option value="${c.id}">${escape(c.title)}（${c.count} 題）</option>`).join('')}`;
 }
 function practice() {
-  return `${pageHead('快速練習', '選好題數，從一題開始。')}${resumeBanner()}<form id="practice-form" class="card settings"><div class="form-field"><label for="practice-chapter">練習範圍</label><select id="practice-chapter" name="chapter">${chapterOptions()}</select></div><fieldset class="form-field" style="border:0;padding:0;margin-inline:0"><legend class="form-label">練習題數</legend><div class="choice-row">${[10,20,50,'all'].map((n,i) => `<label><input type="radio" name="count" value="${n}" ${i === 0?'checked':''}><span>${n === 'all' ? '全部' : n+' 題'}</span></label>`).join('')}</div></fieldset><p class="hint">不限時間，選答案後立即核對。</p><button class="primary wide" type="submit">開始練習</button></form>`;
+  return `${pageHead('快速練習')}${resumeBanner()}<form id="practice-form" class="card settings"><div class="form-grid"><div class="form-field"><label for="practice-chapter">章節</label><select id="practice-chapter" name="chapter">${chapterOptions()}</select></div><div class="form-field"><label for="practice-difficulty">難度 <small>本站估計</small></label><select id="practice-difficulty" name="difficulty"><option value="all">不限難度</option><option value="easy">簡單 · 直接辨識</option><option value="basic">基礎 · 觀念理解</option><option value="hard">困難 · 條件比較</option></select></div></div><fieldset class="form-field" style="border:0;padding:0;margin-inline:0"><legend class="form-label">題目範圍</legend><div class="choice-row"><label><input type="radio" name="scope" value="new" checked><span>只練未作答題</span></label><label><input type="radio" name="scope" value="all"><span>包含已作答題</span></label></div></fieldset><div class="form-field"><label for="practice-count">練習題數</label><div class="count-input"><input type="number" id="practice-count" name="count" min="1" max="388" step="1" value="10" required><span>題</span><button type="button" data-action="all-count">全部</button></div></div><p id="pool-info" class="pool-info" role="status"></p><button class="primary wide" id="practice-start" type="submit">開始練習</button><p class="fine settings-note">題目與選項隨機排列 · 難度非官方分級</p></form>`;
 }
 function exam() {
   return `${pageHead('模擬測驗', '準備好了，就完整練一次。')}${resumeBanner()}<div class="card settings"><span class="pill">普通操作證 · 學科</span><ul class="rule-list"><li><span>題數</span><strong>20 題 · 四選一</strong></li><li><span>時間</span><strong>30 分鐘</strong></li><li><span>配分</span><strong>每題 5 分 · 滿分 100 分</strong></li><li><span>及格</span><strong>80 分 · 答對 16 題</strong></li></ul><p class="hint">開始後持續計時，時間到自動交卷。交卷前可修改答案，交卷後查看成績。</p><p class="fine">本站從完整題庫隨機抽 20 題，並非民航局正式考試系統；章節抽題比例未宣稱與正式考試相同。</p><button class="primary wide" data-action="start-exam">開始 30 分鐘測驗</button></div>`;
 }
-function wrongIds() { return Object.entries(state.stats).filter(([,v]) => v.wrong > 0 && v.lastWrong).map(([id]) => id); }
+function wrongIds() { return Object.entries(state.stats).filter(([,v]) => v.wrong > 0).map(([id]) => id); }
+function difficultyBadge(q) {
+  const d = difficulty.questions[q.id];
+  return `<span class="difficulty ${d.level}" title="本站估計：${escape(d.reason)}">${difficulty.levels[d.level]}</span>`;
+}
+function distribution(ids = wrongIds(), compact = false) {
+  const d = wrongDistribution(state.stats,ids);
+  return `<section class="distribution ${compact?'compact':''}" aria-label="錯題次數分布"><div class="distribution-head"><strong>錯題分布</strong><span>${d.total} 題 · 累計錯 ${d.times} 次</span></div><div class="distribution-bars">${d.counts.map((count,i)=>`<div><span>錯 ${i===2?'3 次以上':(i+1)+' 次'}</span><div class="bar"><i style="width:${d.total?Math.round(count/d.total*100):0}%"></i></div><strong>${count} 題</strong></div>`).join('')}</div></section>`;
+}
+function filteredBankPool(wrong) {
+  return bank.questions.filter(q => (!wrong || (state.stats[q.id]?.wrong>0 && (frequency==='all' || (frequency==='3' ? state.stats[q.id].wrong>=3 : state.stats[q.id].wrong===Number(frequency))))) && (bankChapter === 'all' || q.chapter === Number(bankChapter)) && `${q.text} ${q.options.join(' ')} ${q.chapter}-${q.number}`.includes(bankQuery));
+}
+function currentPracticePool() {
+  const f = $('#practice-form'); if (!f) return [];
+  const form = new FormData(f);
+  return practicePool(bank.questions,state.stats,difficulty.questions,{chapter:form.get('chapter'),scope:form.get('scope'),difficulty:form.get('difficulty')});
+}
+function updatePoolInfo() {
+  if (!$('#practice-form')) return;
+  const count = currentPracticePool().length, requested = Number($('#practice-count').value);
+  $('#pool-info').textContent = count ? `符合 ${count} 題 · 本次練習 ${Math.min(Math.max(1,requested||1),count)} 題` : '目前沒有符合的題目，請調整條件。';
+  $('#practice-start').disabled = !count;
+}
 function history() {
   if (!state.history.length) return '';
   return `<section class="card history"><div class="section-heading"><h2>最近紀錄</h2><button class="quiet danger" data-action="clear-data">清除紀錄</button></div>${state.history.slice(0,5).map(h => `<div class="history-row"><span>${h.mode === 'exam' ? '模擬測驗' : '快速練習'} · ${h.count} 題</span><time>${new Date(h.at).toLocaleString('zh-TW',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})}</time><strong>${h.score} 分</strong></div>`).join('')}</section>`;
@@ -59,24 +82,31 @@ function quiz() {
   const q = lookup.get(session.ids[session.index]), selected = session.answers[q.id];
   const show = session.mode === 'practice' && selected !== undefined;
   const answered = Object.keys(session.answers).length;
-  return `<div class="progress-top"><h1>${session.mode === 'exam' ? '模擬測驗' : '快速練習'}</h1><div class="session-meta"><span>已答 ${answered} / ${session.ids.length} 題</span>${session.mode === 'exam' ? '<span id="timer" class="timer" role="timer" aria-label="剩餘時間"></span>' : '<span>不限時間</span>'}</div></div><progress value="${answered}" max="${session.ids.length}" aria-label="作答進度"></progress><div class="quiz-layout"><section class="card question-card"><div class="question-label"><span>第 ${session.index+1} 題 / ${session.ids.length} 題 · ${escape(bank.chapters[q.chapter-1].title)} · 原題 ${q.number}</span><button data-action="flag" aria-pressed="${session.flags.includes(q.id)}">${session.flags.includes(q.id)?'已標記':'稍後再看'}</button></div><h2 id="question-title">${escape(q.text)}</h2><div class="options" role="group" aria-labelledby="question-title">${q.options.map((o,i) => `<button class="option ${selected === i?'selected':''} ${show && i === q.answer ? 'correct' : ''} ${show && selected === i && i !== q.answer ? 'incorrect':''}" data-answer="${i}" ${show?'disabled':''} aria-pressed="${selected === i}"><span class="letter">${'ABCD'[i]}</span><span>${escape(o)}</span></button>`).join('')}</div>${show ? `<div class="answer-feedback ${selected !== q.answer?'wrong':''}" role="status"><strong>${selected === q.answer?'答對了':'再記住這一題'} · 正確答案 ${'ABCD'[q.answer]}</strong><p>${escape(q.options[q.answer])}</p></div>`:''}<div class="question-controls"><button data-action="prev" ${session.index===0?'disabled':''}>上一題</button><span>${session.index+1} / ${session.ids.length}</span><button class="primary" data-action="${session.index===session.ids.length-1?'submit':'next'}">${session.index===session.ids.length-1?'完成並交卷':'下一題'}</button></div></section><aside class="card navigator"><h2>題目導覽</h2><div class="number-grid">${session.ids.map((id,i) => `<button data-jump="${i}" class="${i===session.index?'current':''} ${session.answers[id]!==undefined?'answered':''} ${session.flags.includes(id)?'flagged':''}" aria-label="第 ${i+1} 題，${session.answers[id]!==undefined?'已答':'未答'}${session.flags.includes(id)?'，已標記':''}" ${i===session.index?'aria-current="step"':''}>${i+1}</button>`).join('')}</div><p class="legend">綠底：已答 · 黃點：稍後再看</p><button class="wide" data-action="submit">交卷看結果</button><button class="quiet wide" data-action="save-home">回首頁，稍後繼續</button></aside></div>`;
+  const order = session.optionOrder[q.id];
+  const answerLetter = 'ABCD'[order.indexOf(q.answer)];
+  const wrongCount = state.stats[q.id]?.wrong || 0;
+  return `<div class="progress-top"><h1>${session.mode === 'exam' ? '模擬測驗' : '快速練習'}</h1><div class="session-meta"><span>已答 ${answered} / ${session.ids.length} 題</span>${session.mode === 'exam' ? '<span id="timer" class="timer" role="timer" aria-label="剩餘時間"></span>' : '<span>不限時間</span>'}</div></div><progress value="${answered}" max="${session.ids.length}" aria-label="作答進度"></progress><div class="quiz-layout"><section class="card question-card"><div class="question-label"><span>第 ${session.index+1} 題 / ${session.ids.length} 題 · ${escape(bank.chapters[q.chapter-1].title)} · 原題 ${q.number}</span><button data-action="flag" aria-pressed="${session.flags.includes(q.id)}">${session.flags.includes(q.id)?'已標記':'稍後再看'}</button></div><div class="question-tags">${difficultyBadge(q)}<span class="wrong-count">累計錯 ${wrongCount} 次</span></div><h2 id="question-title">${escape(q.text)}</h2><div class="options" role="group" aria-labelledby="question-title">${order.map((i,display) => `<button class="option ${selected === i?'selected':''} ${show && i === q.answer ? 'correct' : ''} ${show && selected === i && i !== q.answer ? 'incorrect':''}" data-answer="${i}" ${show?'disabled':''} aria-pressed="${selected === i}"><span class="letter">${'ABCD'[display]}</span><span>${escape(q.options[i])}</span></button>`).join('')}</div>${show ? `<div class="answer-feedback ${selected !== q.answer?'wrong':''}" role="status"><strong>${selected === q.answer?'答對了':'再記住這一題'} · 正確答案 ${answerLetter}</strong><p>${escape(q.options[q.answer])}</p></div>`:''}<div class="question-controls"><button data-action="prev" ${session.index===0?'disabled':''}>上一題</button><span>${session.index+1} / ${session.ids.length}</span><button class="primary" data-action="${session.index===session.ids.length-1?'submit':'next'}">${session.index===session.ids.length-1?'完成並交卷':'下一題'}</button></div></section><aside class="card navigator">${session.source==='wrong'?distribution(session.ids,true):''}<h2>題目導覽</h2><div class="number-grid">${session.ids.map((id,i) => `<button data-jump="${i}" class="${i===session.index?'current':''} ${session.answers[id]!==undefined?'answered':''} ${session.flags.includes(id)?'flagged':''}" aria-label="第 ${i+1} 題，${session.answers[id]!==undefined?'已答':'未答'}${session.flags.includes(id)?'，已標記':''}" ${i===session.index?'aria-current="step"':''}>${i+1}</button>`).join('')}</div><p class="legend">綠底：已答 · 黃點：稍後再看</p><button class="wide" data-action="submit">交卷看結果</button><button class="quiet wide" data-action="save-home">回首頁，稍後繼續</button></aside></div>`;
 }
 function reviewItem(q, answer, number) {
   const isCorrect = answer === q.answer;
-  return `<details><summary><span>${number ? `第 ${number} 題 · `:''}${escape(bank.chapters[q.chapter-1].title)} ${q.number}${answer !== undefined ? ` · ${isCorrect?'答對':'答錯'}` : ' · 未作答'}</span>${escape(q.text)}</summary><div class="review-body"><ol>${q.options.map((o,i) => `<li class="${i===q.answer?'right-answer':''} ${i===answer && !isCorrect?'your-wrong':''}">${'ABCD'[i]}. ${escape(o)}${i===q.answer?' ✓ 正確答案':''}${i===answer?'（你的答案）':''}</li>`).join('')}</ol><p>來源：官方 ${q.chapter} 章，第 ${q.number} 題</p></div></details>`;
+  const order = number && session?.optionOrder[q.id] ? session.optionOrder[q.id] : [0,1,2,3];
+  const wrong = state.stats[q.id]?.wrong || 0;
+  return `<details><summary><span>${number ? `第 ${number} 題 · `:''}${escape(bank.chapters[q.chapter-1].title)} ${q.number}${answer !== undefined ? ` · ${isCorrect?'答對':'答錯'}` : ' · 未作答'}</span>${escape(q.text)}<span class="review-tags">${difficultyBadge(q)}<b class="wrong-count">累計錯 ${wrong} 次</b></span></summary><div class="review-body"><ol>${order.map((i,display) => `<li class="${i===q.answer?'right-answer':''} ${i===answer && !isCorrect?'your-wrong':''}">${'ABCD'[display]}. ${escape(q.options[i])}${i===q.answer?' ✓ 正確答案':''}${i===answer?'（你的答案）':''}</li>`).join('')}</ol><p>原題 ${q.chapter}-${q.number} · ${escape(difficulty.questions[q.id].reason)}（本站估計）</p></div></details>`;
 }
 function result() {
   const g = grade(session,bank.questions), ids = session.ids.filter(id => !reviewWrong || session.answers[id] !== lookup.get(id).answer);
-  return `<section class="card result-head"><span class="pill">${session.mode === 'exam'?'模擬測驗':'快速練習'} · ${session.timedOut?'時間到，已自動交卷':'已完成'}</span><div class="result-score">${g.score}<small> / 100 分</small></div><h1 style="font-size:25px;letter-spacing:0">${g.passed?'達到 80 分標準，繼續保持！':'再練一次，會更熟悉。'}</h1><div class="result-stats"><div><strong>${g.correct}</strong>答對</div><div><strong>${g.wrong}</strong>答錯</div><div><strong>${g.unanswered}</strong>未作答</div></div><div class="page-actions" style="justify-content:center"><a href="#practice" class="button primary">再練一次</a><a href="#wrong" class="button">錯題複習</a><a href="#home" class="button">回首頁</a></div></section><section class="review"><div class="section-heading"><h2>作答回顧</h2><span class="fine">點題目展開答案</span></div><div class="tabs"><button data-review="all" aria-pressed="${!reviewWrong}">全部 ${session.ids.length} 題</button><button data-review="wrong" aria-pressed="${reviewWrong}">答錯與未答 ${session.ids.length-g.correct} 題</button></div>${ids.length?ids.map(id => reviewItem(lookup.get(id),session.answers[id],session.ids.indexOf(id)+1)).join(''):'<div class="empty">全部答對了。</div>'}</section>`;
+  return `<section class="card result-head"><span class="pill">${session.mode === 'exam'?'模擬測驗':'快速練習'} · ${session.timedOut?'時間到，已自動交卷':'已完成'}</span><div class="result-score">${g.score}<small> / 100 分</small></div><h1 style="font-size:25px;letter-spacing:0">${g.passed?'達到 80 分標準，繼續保持！':'再練一次，會更熟悉。'}</h1><div class="result-stats"><div><strong>${g.correct}</strong>答對</div><div><strong>${g.wrong}</strong>答錯</div><div><strong>${g.unanswered}</strong>未作答</div></div><div class="page-actions" style="justify-content:center"><a href="#practice" class="button primary">再練一次</a><a href="#wrong" class="button">錯題複習</a><a href="#home" class="button">回首頁</a></div></section>${distribution(session.ids)}<section class="review"><div class="section-heading"><h2>作答回顧</h2><span class="fine">點題目展開答案</span></div><div class="tabs"><button data-review="all" aria-pressed="${!reviewWrong}">全部 ${session.ids.length} 題</button><button data-review="wrong" aria-pressed="${reviewWrong}">答錯與未答 ${session.ids.length-g.correct} 題</button></div>${ids.length?ids.map(id => reviewItem(lookup.get(id),session.answers[id],session.ids.indexOf(id)+1)).join(''):'<div class="empty">全部答對了。</div>'}</section>`;
 }
 function bankView(wrong = false) {
   bankWrong = wrong;
-  const pool = bank.questions.filter(q => (!wrong || wrongIds().includes(q.id)) && (bankChapter === 'all' || q.chapter === Number(bankChapter)) && `${q.text} ${q.options.join(' ')} ${q.chapter}-${q.number}`.includes(bankQuery));
+  const pool = filteredBankPool(wrong);
   const pages = Math.max(1,Math.ceil(pool.length/20)); bankPage = Math.min(bankPage,pages);
-  return `${pageHead(wrong?'錯題複習':'完整題庫',wrong?'重新練熟答錯的題目。':'官方原題與答案，共 388 題。')}${wrong?`<div class="page-actions" style="margin-bottom:24px"><button class="primary" data-action="start-wrong" ${pool.length?'':'disabled'}>練習這些錯題（${pool.length} 題）</button><a class="button" href="#bank">完整題庫</a></div>`:''}<div class="toolbar"><label><span class="form-label">搜尋題目</span><input type="search" id="bank-search" placeholder="輸入關鍵字或題號，例如 1-20" value="${escape(bankQuery)}"></label><label><span class="form-label">章節</span><select id="bank-chapter">${chapterOptions()}</select></label></div><div class="section-heading"><p role="status">共 ${pool.length} 題 · 第 ${bankPage} / ${pages} 頁</p><a href="#about">題庫說明</a></div><div class="bank-list">${pool.length?pool.slice((bankPage-1)*20,bankPage*20).map(q => reviewItem(q,state.stats[q.id]?.lastAnswer)).join(''):`<div class="empty">${wrong?'目前沒有待複習的錯題。':'找不到符合條件的題目。'}</div>`}</div><div class="pagination"><button data-bank-page="${bankPage-1}" ${bankPage===1?'disabled':''}>上一頁</button><span>${bankPage} / ${pages}</span><button data-bank-page="${bankPage+1}" ${bankPage===pages?'disabled':''}>下一頁</button></div>`;
+  const pageIds = pool.slice((bankPage-1)*20,bankPage*20).map(q=>q.id);
+  const pageDistribution = wrongDistribution(state.stats,pageIds);
+  return `${pageHead(wrong?'錯題複習':'完整題庫',wrong?'答對後仍保留累計次數。':'官方原題與答案，共 388 題。')}${wrong?distribution():''}${wrong?`<div class="tabs frequency" aria-label="按答錯次數篩選">${[['all','全部'],['1','錯 1 次'],['2','錯 2 次'],['3','錯 3 次以上']].map(([key,label])=>`<button data-frequency="${key}" aria-pressed="${frequency===key}">${label}</button>`).join('')}</div>`:''}${wrong?`<div class="page-actions" style="margin-bottom:24px"><button class="primary" data-action="start-wrong" ${pool.length?'':'disabled'}>練習這些錯題（${pool.length} 題）</button><a class="button" href="#bank">完整題庫</a></div>`:''}<div class="toolbar"><label><span class="form-label">搜尋題目</span><input type="search" id="bank-search" placeholder="輸入關鍵字或題號，例如 1-20" value="${escape(bankQuery)}"></label><label><span class="form-label">章節</span><select id="bank-chapter">${chapterOptions()}</select></label></div><div class="section-heading"><p role="status">共 ${pool.length} 題 · 第 ${bankPage} / ${pages} 頁${wrong?` · 本頁 ${pageIds.length} 題，累計錯 ${pageDistribution.times} 次`:''}</p><a href="#about">題庫說明</a></div><div class="bank-list">${pool.length?pool.slice((bankPage-1)*20,bankPage*20).map(q => reviewItem(q,state.stats[q.id]?.lastAnswer)).join(''):`<div class="empty">${wrong?'目前沒有符合的錯題。':'找不到符合條件的題目。'}</div>`}</div><div class="pagination"><button data-bank-page="${bankPage-1}" ${bankPage===1?'disabled':''}>上一頁</button><span>${bankPage} / ${pages}</span><button data-bank-page="${bankPage+1}" ${bankPage===pages?'disabled':''}>下一頁</button></div>`;
 }
 function about() {
-  return `${pageHead('題庫與測驗說明')}<article class="prose"><p>本網站收錄交通部民用航空局「遙控無人機普通操作證學科測驗題庫」115 年 2 月 2 日版，於 2026 年 12 月 3 日核對官方下載頁。官方頁面當時未列出更新的普通操作證題庫。</p><div class="chapter-list">${bank.chapters.map(c => `<div class="chapter"><h3>${escape(c.title)}</h3><strong>${c.count}<small>題</small></strong></div>`).join('')}</div><h2>模擬測驗規則</h2><table><tbody><tr><th>題數</th><td>20 題，四選一單選</td></tr><tr><th>時間</th><td>30 分鐘，到時自動交卷</td></tr><tr><th>配分</th><td>每題 5 分，滿分 100 分</td></tr><tr><th>及格標準</th><td>80 分，至少答對 16 題</td></tr></tbody></table><p>規則依據民航局《遙控無人機操作證測驗與給證須知》113 年 12 月 1 日版，第 7 頁「首次學科測驗」。本站從 388 題隨機抽出 20 題，未宣稱章節配比與正式測驗相同。答錯或未作答皆為 0 分。</p><h2>官方原始資料</h2><ul><li><a href="https://www.caa.gov.tw/Article.aspx?a=3833&lang=1" target="_blank" rel="noopener">民航局題庫下載頁</a></li><li><a href="./sources/bank-1150202.pdf" target="_blank" rel="noopener">普通操作證題庫 PDF（115.02.02）</a></li><li><a href="./sources/bank-1150202.odt">普通操作證題庫 ODT（115.02.02）</a></li><li><a href="https://www.caa.gov.tw/Article.aspx?a=3792&lang=1" target="_blank" rel="noopener">測驗與給證須知官方頁面</a></li><li><a href="./sources/exam-guide-1131201.pdf" target="_blank" rel="noopener">測驗與給證須知 PDF（113.12.01）</a></li></ul><p>題幹、選項及答案來自官方 ODT 原檔，保留章節與原題號。題目著作權及開放使用依<a href="https://www.caa.gov.tw/Article.aspx?a=1335&lang=1" target="_blank" rel="noopener">民航局政府網站資料開放宣告</a>及原始資料標示辦理。本網站與民航局無隸屬關係，亦不提供官方報名或發證服務。</p><h2>你的紀錄</h2><p>作答、錯題與測驗紀錄僅儲存在目前瀏覽器。更換裝置、使用無痕模式或清除瀏覽器資料可能使紀錄消失。模擬考開始後不暫停，離開頁面與重新整理仍繼續計時。</p><button class="danger" data-action="clear-data">清除本機練習紀錄</button></article>`;
+  return `${pageHead('題庫與測驗說明')}<article class="prose"><p>本網站收錄交通部民用航空局「遙控無人機普通操作證學科測驗題庫」115 年 2 月 2 日版，於 2026 年 12 月 3 日核對官方下載頁。官方頁面當時未列出更新的普通操作證題庫。</p><div class="chapter-list">${bank.chapters.map(c => `<div class="chapter"><h3>${escape(c.title)}</h3><strong>${c.count}<small>題</small></strong></div>`).join('')}</div><h2>模擬測驗規則</h2><table><tbody><tr><th>題數</th><td>20 題，四選一單選</td></tr><tr><th>時間</th><td>30 分鐘，到時自動交卷</td></tr><tr><th>配分</th><td>每題 5 分，滿分 100 分</td></tr><tr><th>及格標準</th><td>80 分，至少答對 16 題</td></tr></tbody></table><p>規則依據民航局《遙控無人機操作證測驗與給證須知》113 年 12 月 1 日版，第 7 頁「首次學科測驗」。本站從 388 題隨機抽出 20 題，未宣稱章節配比與正式測驗相同。答錯或未作答皆為 0 分。</p><h2>官方原始資料</h2><ul><li><a href="https://www.caa.gov.tw/Article.aspx?a=3833&lang=1" target="_blank" rel="noopener">民航局題庫下載頁</a></li><li><a href="./sources/bank-1150202.pdf" target="_blank" rel="noopener">普通操作證題庫 PDF（115.02.02）</a></li><li><a href="./sources/bank-1150202.odt">普通操作證題庫 ODT（115.02.02）</a></li><li><a href="https://www.caa.gov.tw/Article.aspx?a=3792&lang=1" target="_blank" rel="noopener">測驗與給證須知官方頁面</a></li><li><a href="./sources/exam-guide-1131201.pdf" target="_blank" rel="noopener">測驗與給證須知 PDF（113.12.01）</a></li></ul><p>題幹、選項及答案來自官方 ODT 原檔，保留章節與原題號。題目著作權及開放使用依<a href="https://www.caa.gov.tw/Article.aspx?a=1433&lang=1" target="_blank" rel="noopener">民航局政府網站資料開放宣告</a>及原始資料標示辦理。本網站與民航局無隸屬關係，亦不提供官方報名或發證服務。</p><h2>難度分級</h2><p>本站按題型估計：簡單為定義與直接辨識；基礎為單一觀念與因果關係；困難為條件比較、數字門檻、反向題或操縱判斷。共簡單 153 題、基礎 114 題、困難 121 題。這不是民航局官方分級，也不是實測答對率。難度標籤與分級理由獨立儲存，不改寫官方題目。</p><h2>你的紀錄</h2><p>每次快速練習作答或模擬考交卷時，累計答錯次數；同份作答回看不會重複累計。未作答以 0 分計分，但不記為答錯次數。答對後保留歷史錯題與次數。「未作答題」指尚無作答紀錄，抽到但跳過不算已作答。作答、錯題與測驗紀錄僅儲存在目前瀏覽器。更換裝置、使用無痕模式或清除瀏覽器資料可能使紀錄消失。模擬考開始後不暫停，離開頁面與重新整理仍繼續計時。</p><button class="danger" data-action="clear-data">清除本機練習紀錄</button></article>`;
 }
 function render() {
   if (!bank) return;
@@ -89,7 +119,9 @@ function render() {
     else a.removeAttribute('aria-current');
   });
   if ($('#bank-chapter')) $('#bank-chapter').value = bankChapter;
+  updatePoolInfo();
   updateTimer();
+  if(tourActive) { if(tourRoute!==route()) tutorialStep=0; tutorial(); }
 }
 function updateTimer() {
   if (!session || session.finished || session.mode !== 'exam') return;
@@ -98,24 +130,22 @@ function updateTimer() {
   const timer = $('#timer');
   if (timer) { timer.textContent = `${String(Math.floor(seconds/60)).padStart(2,'0')}:${String(seconds%60).padStart(2,'0')}`; timer.classList.toggle('urgent',seconds<=300); }
 }
-function record(q, answer) {
-  const old = state.stats[q.id] || { attempts:0, wrong:0 };
-  state.stats[q.id] = { attempts:old.attempts+1, wrong:old.wrong+(answer!==q.answer?1:0), lastWrong:answer!==q.answer, lastAnswer:answer };
-}
-function start(pool, mode, count) {
+function record(q, answer) { state.stats=updateStats(state.stats,q,answer); }
+function start(pool, mode, count, source = 'normal') {
   if (!pool.length) { notify('目前沒有可練習的題目。'); return; }
-  const proceed = () => { session = makeSession(pool,mode,count); save(); reviewWrong = false; go('quiz'); };
+  const proceed = () => { session = makeSession(pool,mode,count); session.source=source; save(); reviewWrong = false; go('quiz'); };
   if (session && !session.finished) confirmDialog('重新開始？','目前這份作答將會結束。',proceed,'重新開始');
   else proceed();
 }
 function finish(timedOut = false) {
   if (!session || session.finished) return;
+  timedOut = timedOut || (session.mode==='exam' && remainingSeconds(session)===0);
   session.finished = true; session.timedOut = timedOut; session.finishedAt = Date.now();
   if (session.mode === 'exam') for (const id of session.ids) if (session.answers[id] !== undefined) record(lookup.get(id),session.answers[id]);
   const g = grade(session,bank.questions);
   state.history.unshift({mode:session.mode,count:session.ids.length,score:g.score,at:session.finishedAt});
   state.history = state.history.slice(0,20); save(); reviewWrong = false; go('quiz');
-  if (timedOut) { $('#confirm').close(); $('#tutorial').close(); notify('時間到，已自動交卷。'); }
+  if (timedOut) { $('#confirm').close(); closeTutorial(); notify('時間到，已自動交卷。'); }
 }
 function submit() {
   const g = grade(session,bank.questions);
@@ -128,21 +158,82 @@ function confirmDialog(title,message,action,label='確定') {
   $('#confirm-yes').onclick = () => { d.close(); action(); };
   if (!d.open) d.showModal();
 }
-const tutorials = [
-  ['先選一種練習方式','剛開始可選快速練習；準備好了，再做一場模擬測驗。','快速練習 · 不限時'],
-  ['點選選項，開始作答','快速練習會立即顯示答案。模擬測驗可以修改答案、標記稍後再看。','模擬測驗 · 20 題 / 30 分鐘'],
-  ['看結果，回頭練錯題','交卷後查看分數與逐題答案。紀錄保留在這個瀏覽器。','錯題複習 · 把不熟的練熟']
-];
-function tutorial() {
-  const d = $('#tutorial'), t = tutorials[tutorialStep];
-  d.innerHTML = `<div class="tour-count">使用教學 ${tutorialStep+1} / 3</div><h2 id="tutorial-title">${t[0]}</h2><p>${t[1]}</p><div class="tour-visual">${t[2]}</div><div class="dialog-buttons"><button id="tour-skip" class="quiet">${tutorialStep?'稍後再看':'略過教學'}</button><button id="tour-next" class="primary">${tutorialStep===2?'開始使用':'下一步'}</button></div>`;
-  $('#tour-skip').onclick = closeTutorial;
-  $('#tour-next').onclick = () => { if (tutorialStep===2) closeTutorial(); else { tutorialStep++; tutorial(); } };
-  if (!d.open) d.showModal();
+function tutorialSteps() {
+  if(route()==='practice') return [
+    ['#practice-chapter','先選章節','點這個選單，選整份題庫或單一章節。'],
+    ['#practice-count','在這裡選題數','輸入想練幾題，或按「全部」。'],
+    ['#practice-form fieldset','要不要重複舊題？','選「只練未作答題」，或把做過的題目一起抽入。'],
+    ['#practice-difficulty','挑選難度','在這裡選簡單、基礎或困難；這是本站估計。'],
+    ['#practice-start','點這裡開始','題目與選項會隨機排列，作答後立即顯示答案。']
+  ];
+  if(route()==='exam') return [
+    ['.rule-list','先確認測驗規則','20 題、30 分鐘，80 分及格。'],
+    ['[data-action="start-exam"]','準備好再按這裡','按下後開始倒數，時間到會自動交卷。']
+  ];
+  if(route()==='quiz' && session && !session.finished) return [
+    ['.options','點選答案','點選其中一個選項。模擬考交卷前可以修改答案。'],
+    ['.question-tags','這題練得如何？','這裡顯示難度，以及你累計答錯幾次。'],
+    ...(session.mode==='exam' ? [['#timer','剩餘時間在這裡','離開或重新整理仍繼續計時。']] : []),
+    ['.number-grid','在這裡切換題目','點題號直接跳題；綠底代表已作答。'],
+    ['[data-action="submit"]','完成後按這裡','交卷後查看分數與逐題答案。']
+  ];
+  if(route()==='wrong') return [
+    ['.distribution','你的錯題分布','這裡統計錯 1 次、2 次、3 次以上各有幾題。'],
+    ['.frequency','按錯題次數篩選','想優先練常錯的題目，就點「錯 3 次以上」。'],
+    ['[data-action="start-wrong"]','練習這些錯題','點這裡隨機練習目前篩選的錯題。']
+  ];
+  if(route()==='bank') return [
+    ['#bank-search','在這裡找題目','輸入關鍵字或原題號，例如 1-20。'],
+    ['#bank-chapter','切換章節','點這裡篩選想看的章節。'],
+    ['.bank-list details','點題目查看答案','展開後可看完整選項、官方答案及累計錯誤次數。']
+  ];
+  if(route()==='quiz' && session?.finished) return [
+    ['.result-head','這次的練習結果','這裡顯示分數、答對、答錯和未作答題數。'],
+    ['.review','逐題回顧','點題目展開，對照你的答案與正確答案。']
+  ];
+  return [
+    ['.mode-card:first-child .button','先從快速練習開始','點這裡，接著選題數、新舊題與難度。'],
+    ['.mode-card:last-child .button','準備好了，再模擬一次','點這裡進入 20 題、30 分鐘的模擬測驗。'],
+    ['[data-nav="wrong"]','錯題都在這裡','點這裡查看錯題、累計答錯次數與分布。'],
+    ['[data-nav="bank"]','查看完整題庫','點這裡搜尋官方原題與答案。']
+  ];
 }
-function closeTutorial() { state.onboarded = true; save(); $('#tutorial').close(); }
+function tutorial() {
+  const steps=tutorialSteps().filter(t=>$(t[0]));
+  if(!steps.length) { closeTutorial();return; }
+  tutorialStep=Math.min(tutorialStep,steps.length-1);
+  const d=$('#tutorial'), t=steps[tutorialStep];
+  tourActive=true; tourRoute=route();tourTarget=$(t[0]);
+  d.hidden=false;
+  d.innerHTML=`<div class="tour-spotlight" aria-hidden="true"></div><section class="tour-bubble" role="region" aria-labelledby="tutorial-title"><div class="tour-count">操作教學 ${tutorialStep+1} / ${steps.length}</div><h2 id="tutorial-title">${t[1]}</h2><p>${t[2]}</p><div class="tour-buttons"><button id="tour-skip" class="quiet">略過</button>${tutorialStep?'<button id="tour-prev">上一步</button>':''}<button id="tour-next" class="primary">${tutorialStep===steps.length-1?'完成':'下一步'}</button></div></section>`;
+  $('#tour-skip').onclick = closeTutorial;
+  if($('#tour-prev')) $('#tour-prev').onclick=()=>{tutorialStep--;tutorial();};
+  $('#tour-next').onclick=()=>{if(tutorialStep===steps.length-1) closeTutorial();else {tutorialStep++;tutorial();}};
+  tourTarget.scrollIntoView({block:'center',behavior:'instant'});
+  // Keep a highlighted control and its explanation together on small screens.
+  positionTutorial();
+  $('#tour-next').focus({preventScroll:true});
+}
+function positionTutorial() {
+  if(!tourActive||!tourTarget?.isConnected) return;
+  const rect=tourTarget.getBoundingClientRect(), spot=$('.tour-spotlight'), bubble=$('.tour-bubble');
+  if(!spot||!bubble) return;
+  Object.assign(spot.style,{left:`${rect.left-6}px`,top:`${rect.top-6}px`,width:`${rect.width+12}px`,height:`${rect.height+12}px`});
+  const width=Math.min(340,innerWidth-32);bubble.style.width=`${width}px`;
+  const height=bubble.offsetHeight;
+  let left,top;
+  if(rect.right+width+30<innerWidth) { left=rect.right+20;top=rect.top; }
+  else if(rect.left-width-20>16) {left=rect.left-width-20;top=rect.top;}
+  else {left=Math.max(16,Math.min(rect.left,innerWidth-width-16));top=rect.bottom+18;if(top+height>innerHeight-16)top=rect.top-height-18;}
+  top=Math.max(16,Math.min(top,innerHeight-height-16));
+  Object.assign(bubble.style,{left:`${left}px`,top:`${top}px`});
+}
+function closeTutorial() { tourActive=false;$('#tutorial').hidden=true;state.onboarded=true;save(); }
 $('#help').onclick = () => { tutorialStep=0; tutorial(); };
-$('#tutorial').addEventListener('cancel',() => { state.onboarded=true; save(); });
+window.addEventListener('resize',positionTutorial);
+window.addEventListener('scroll',()=>{cancelAnimationFrame(tourFrame);tourFrame=requestAnimationFrame(positionTutorial);},{passive:true});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&tourActive)closeTutorial();});
+document.querySelector('.skip').addEventListener('click',e=>{e.preventDefault();main.focus();main.scrollIntoView();});
 main.addEventListener('click',e => {
   const button = e.target.closest('button'); if (!button || button.disabled) return;
   if (button.dataset.answer !== undefined && session && !session.finished) {
@@ -154,13 +245,15 @@ main.addEventListener('click',e => {
     save(); render(); return;
   }
   if (button.dataset.jump !== undefined) { session.index=Number(button.dataset.jump); save(); render(); return; }
+  if (button.dataset.frequency) { frequency=button.dataset.frequency;bankPage=1;render();return; }
   if (button.dataset.review) { reviewWrong=button.dataset.review==='wrong'; render(); return; }
   if (button.dataset.bankPage) { bankPage=Number(button.dataset.bankPage); render(); window.scrollTo(0,0); return; }
   const action = button.dataset.action;
-  if (action === 'start-exam') start(bank.questions,'exam',20);
+  if (action === 'all-count') { $('#practice-count').value=currentPracticePool().length||1;updatePoolInfo(); }
+  else if (action === 'start-exam') start(bank.questions,'exam',20);
   else if (action === 'start-wrong') {
-    const pool = bank.questions.filter(q=>wrongIds().includes(q.id) && (bankChapter==='all'||q.chapter===Number(bankChapter)) && `${q.text} ${q.options.join(' ')} ${q.chapter}-${q.number}`.includes(bankQuery));
-    start(pool,'practice',pool.length);
+    const pool = filteredBankPool(true);
+    start(pool,'practice',pool.length,'wrong');
   }
   else if (action === 'resume') go('quiz');
   else if (action === 'save-home') { save(); go('home'); }
@@ -172,15 +265,17 @@ main.addEventListener('click',e => {
 });
 main.addEventListener('submit',e => {
   if (e.target.id !== 'practice-form') return;
-  e.preventDefault(); const form = new FormData(e.target), chapter = form.get('chapter');
-  const pool = bank.questions.filter(q => chapter==='all'||q.chapter===Number(chapter));
-  start(pool,'practice',form.get('count')==='all'?pool.length:Math.min(Number(form.get('count')),pool.length));
+  e.preventDefault(); const form = new FormData(e.target), pool=currentPracticePool();
+  const count=Number(form.get('count'));
+  if(!Number.isInteger(count)||count<1||count>388) return;
+  start(pool,'practice',Math.min(count,pool.length));
 });
 main.addEventListener('input',e => {
+  if (e.target.id === 'practice-count') { updatePoolInfo();return; }
   if (e.target.id !== 'bank-search') return;
   bankQuery=e.target.value;bankPage=1; const pos=e.target.selectionStart; render(); $('#bank-search').focus(); $('#bank-search').setSelectionRange(pos,pos);
 });
-main.addEventListener('change',e => { if (e.target.id==='bank-chapter') { bankChapter=e.target.value;bankPage=1;render(); } });
+main.addEventListener('change',e => { if(e.target.closest('#practice-form')) updatePoolInfo(); if (e.target.id==='bank-chapter') { bankChapter=e.target.value;bankPage=1;render(); } });
 window.addEventListener('hashchange',render);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden) updateTimer();});
 setInterval(updateTimer,500);
@@ -189,8 +284,13 @@ try {
   const response = await fetch('./data/questions.json');
   if (!response.ok) throw new Error('題庫載入失敗');
   bank = await response.json(); lookup=new Map(bank.questions.map(q=>[q.id,q]));
-  state = read(); state.stats = state.stats && typeof state.stats==='object' ? state.stats : {}; state.history = Array.isArray(state.history)?state.history:[];
+  const difficultyResponse=await fetch('./data/difficulty.json');
+  if(!difficultyResponse.ok) throw new Error('難度資料載入失敗');
+  difficulty=await difficultyResponse.json();
+  state = read(); state.stats = state.stats && typeof state.stats==='object' ? state.stats : {}; state.history = Array.isArray(state.history)?state.history.filter(h=>h&&['exam','practice'].includes(h.mode)&&Number.isInteger(h.count)&&h.count>0&&h.count<=388&&Number.isFinite(h.score)&&h.score>=0&&h.score<=100&&Number.isFinite(h.at)).slice(0,20):[];
+  state.stats=Object.fromEntries(Object.entries(state.stats).filter(([id,s])=>lookup.has(id)&&s&&Number.isInteger(s.attempts)&&s.attempts>=0&&Number.isInteger(s.wrong)&&s.wrong>=0&&s.wrong<=s.attempts));
   session=validSession(state.session,bank.questions)?state.session:null;
+  if(session&&!session.optionOrder) session.optionOrder=Object.fromEntries(session.ids.map(id=>[id,shuffle([0,1,2,3])]));
   save();render();
   if (!state.onboarded && !(session && !session.finished)) tutorial();
 } catch (error) {
