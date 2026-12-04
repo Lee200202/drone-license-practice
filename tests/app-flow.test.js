@@ -16,7 +16,7 @@ function fn(name,next) {
 }
 function context() {
   const c={state:{stats:{}},bank,difficulty,session:null,makeSession,selectLearning,grade,
-    reviewWrong:false,save(){c.saved=true;},go(where){c.route=where;},notify(){},
+    newId:()=>globalThis.crypto.randomUUID(),reviewWrong:false,save(){c.saved=true;},go(where){c.route=where;},notify(){},
     confirmDialog(title,message,action){c.confirmAction=action;},
     lookup:new Map(bank.questions.map(q=>[q.id,q])),escape:s=>String(s),distribution:()=>''};
   vm.createContext(c);

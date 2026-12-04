@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#11665c">
   <meta name="description" content="遙控無人機普通操作證學科題庫：388 題官方題目、快速練習、30 分鐘模擬測驗與錯題複習。">
   <title>起飛前｜普通操作證學科練習</title>
+  <script>try{document.documentElement.dataset.theme=JSON.parse(localStorage.getItem('preflight-preferences-v1')||'{}').theme==='dark'?'dark':'light';}catch{document.documentElement.dataset.theme='light';}</script>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./styles.css">
   <script type="module" src="./app.js"></script>
@@ -14,13 +15,14 @@
   <a class="skip" href="#main">跳至主要內容</a>
   <header class="header"><div class="header-inner">
     <a class="brand" href="#home" aria-label="起飛前，回首頁"><span class="brand-icon" aria-hidden="true">✦</span><span>起飛前<small>普通操作證學科練習</small></span></a>
-    <nav aria-label="主要導覽"><a href="#home" data-nav="home">首頁</a><a href="#practice" data-nav="practice">快速練習</a><a href="#exam" data-nav="exam">模擬測驗</a><a href="#wrong" data-nav="wrong">錯題</a><a href="#bank" data-nav="bank">題庫</a></nav>
-    <button class="help quiet" id="help">使用教學</button>
+    <nav aria-label="主要導覽"><a href="#home" data-nav="home">首頁</a><a href="#practice" data-nav="practice">快速練習</a><a href="#exam" data-nav="exam">模擬測驗</a><a href="#wrong" data-nav="wrong">錯題</a><a href="#bank" data-nav="bank">題庫</a><a href="#insights" data-nav="insights">統計</a></nav>
+    <div class="header-actions"><button class="help quiet" id="help">使用教學</button><button class="settings-trigger" id="settings-open" disabled aria-haspopup="dialog"><span aria-hidden="true">⚙</span><span>設定<small id="active-memory-name"></small></span></button></div>
   </div></header>
   <main id="main" tabindex="-1"><div class="loading">正在載入官方題庫…</div></main>
   <footer><span>起飛前 · 自主練習，安心準備</span><span>題目來源：交通部民用航空局 · 非官方練習網站</span><a href="#about">題庫來源與測驗說明</a></footer>
   <div id="tutorial" hidden aria-label="操作位置教學"></div>
   <dialog id="confirm" aria-labelledby="confirm-title"></dialog>
+  <dialog id="settings" aria-labelledby="settings-title"></dialog>
   <div id="notice" role="status" aria-live="polite"></div>
 </body>
 </html>

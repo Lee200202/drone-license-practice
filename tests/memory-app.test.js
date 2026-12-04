@@ -1,0 +1,107 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import {readFileSync} from 'node:fs';
+import * as engine from '../engine.js';
+import * as scheduler from '../scheduler.js';
+import * as memory from '../memory.js';
+import * as insights from '../insights.js';
+import {renderCharts} from '../charts.js';
+
+const bank=JSON.parse(readFileSync(new URL('../data/questions.json',import.meta.url)));
+const difficulty=JSON.parse(readFileSync(new URL('../data/difficulty.json',import.meta.url)));
+const source=readFileSync(new URL('../app.js',import.meta.url),'utf8').replace(/^import .*;\r?$/gm,'');
+class Storage {
+  constructor(initial={}){this.data=new Map(Object.entries(initial));}
+  get length(){return this.data.size;}key(i){return [...this.data.keys()][i]??null;}
+  getItem(k){return this.data.get(k)??null;}setItem(k,v){this.data.set(k,String(v));}
+  removeItem(){assert.fail('application must not remove memories');}clear(){assert.fail('application must not clear memories');}
+}
+class Element {
+  constructor(){this.listeners={};this.dataset={};this.innerHTML='';this.textContent='';this.value='';this.open=false;}
+  addEventListener(type,callback){this.listeners[type]=callback;}
+  showModal(){this.open=true;}close(){this.open=false;}focus(){}scrollIntoView(){}click(){this.clicked=true;}remove(){}
+}
+async function application(legacy={stats:{},history:[],session:null,onboarded:true}) {
+  const original=JSON.stringify(legacy),storage=new Storage({[memory.LEGACY_KEY]:original});
+  const ids=['main','help','settings','settings-open','active-memory-name','confirm','tutorial','notice','memory-name-form','memory-name','memory-name-submit','settings-message'];
+  const elements=Object.fromEntries(ids.map(id=>['#'+id,new Element()]));elements['.skip']=new Element();
+  const root={dataset:{theme:'light'}},anchors=[],downloads=[];
+  const document={documentElement:root,body:{append(){}},querySelector:s=>elements[s]??null,querySelectorAll:()=>[],addEventListener(){},
+    createElement(){const a=new Element();anchors.push(a);return a;}};
+  const context={...engine,...scheduler,...memory,...insights,renderCharts,localStorage:storage,document,
+    location:{hash:''},window:{addEventListener(){},scrollTo(){}},console,
+    setTimeout(){return 1;},clearTimeout(){},setInterval(){return 1;},requestAnimationFrame(){return 1;},cancelAnimationFrame(){},
+    queueMicrotask:fn=>fn(),Blob,URL:{createObjectURL(blob){downloads.push(blob);return 'blob:test';},revokeObjectURL(){}},
+    fetch:async url=>({ok:true,json:async()=>structuredClone(url.includes('difficulty')?difficulty:bank)})};
+  vm.createContext(context);
+  const api=await vm.runInContext(`(async()=>{${source}\nreturn {state:()=>state,active:()=>activeMemory,store:()=>memoryStore,loadMemory,save,finish,record,openSettings,insightsPage};})()`,context);
+  const setting=async action=>elements['#settings'].listeners.click({target:{closest:()=>({dataset:{setting:action}})}});
+  return {api,storage,elements,root,anchors,downloads,setting,original};
+}
+test('full application startup migrates HSUN without changing prior statistics or legacy source',async()=>{
+  const legacy={stats:{'1-1':{attempts:9,wrong:2,lastWrong:false,lastAnswer:3}},history:[],session:null,onboarded:true};
+  const app=await application(legacy);
+  assert.equal(app.api.active().name,'HSUN');assert.equal(app.elements['#active-memory-name'].textContent,'HSUN');
+  assert.equal(app.storage.getItem(memory.LEGACY_KEY),app.original);assert.equal(app.storage.getItem(memory.BACKUP_KEY),app.original);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.api.state())),legacy);
+  app.api.openSettings();const html=app.elements['#settings'].innerHTML;
+  assert.match(html,/HSUN/);assert.match(html,/class="memory-add"/);assert.match(html,/匯出目前記憶/);
+  assert.doesNotMatch(html,/data-setting="(?:delete|clear)/);assert.equal(app.elements['#settings'].open,true);
+});
+test('actual create/select/rename event handlers isolate new practice from HSUN',async()=>{
+  const app=await application({stats:{'1-1':{attempts:6,wrong:2}},history:[],session:null,onboarded:true});
+  const hsunId=app.api.active().id,original=JSON.stringify(app.api.state());app.api.openSettings();
+  await app.setting('new');app.elements['#memory-name'].value='新一組';
+  app.elements['#settings'].listeners.submit({target:{id:'memory-name-form',dataset:{mode:'new'}},preventDefault(){}});
+  const second=app.api.store().list().find(p=>p.id!==hsunId);assert.ok(second);assert.equal(app.api.active().id,hsunId);
+  await app.elements['#settings'].listeners.change({target:{name:'memory-choice',value:second.id}});
+  assert.equal(app.api.active().id,second.id);assert.deepEqual(Object.keys(app.api.state().stats),[]);
+  app.api.record(bank.questions[0],0);app.api.save();
+  assert.equal(app.api.store().profile(hsunId).data.stats['1-1'].attempts,6);
+  app.api.openSettings();await app.setting('rename');app.elements['#memory-name'].value='自訂名稱';
+  app.elements['#settings'].listeners.submit({target:{id:'memory-name-form',dataset:{mode:'rename'}},preventDefault(){}});
+  assert.equal(app.api.active().id,second.id);assert.equal(app.api.active().name,'自訂名稱');
+  assert.equal(app.api.state().stats['1-1'].attempts,1);
+  await app.elements['#settings'].listeners.change({target:{name:'memory-choice',value:hsunId}});
+  assert.equal(JSON.stringify(app.api.state()),original);assert.equal(app.storage.getItem(memory.LEGACY_KEY),app.original);
+});
+test('export and import UI create usable files and append cards without changing active data',async()=>{
+  const app=await application({stats:{'1-1':{attempts:4,wrong:1}},history:[],session:null,onboarded:true});
+  const id=app.api.active().id,original=JSON.stringify(app.api.state());app.api.openSettings();
+  await app.setting('export-current');assert.equal(app.downloads.length,1);
+  const text=await app.downloads[0].text(),bundle=JSON.parse(text);
+  assert.equal(bundle.profiles[0].name,'HSUN');assert.equal(bundle.profiles[0].data.stats['1-1'].attempts,4);
+  assert.match(app.anchors[0].download,/HSUN-memory-.*\.json$/);
+  await app.elements['#settings'].listeners.change({target:{id:'memory-import',files:[{size:text.length,text:async()=>text}]}});
+  assert.equal(app.api.store().list().length,2);assert.equal(app.api.active().id,id);assert.equal(JSON.stringify(app.api.state()),original);
+});
+test('theme controls persist light/dark preference without modifying the selected memory',async()=>{
+  const app=await application({stats:{'1-1':{attempts:4,wrong:1}},history:[],session:null,onboarded:true});
+  const original=JSON.stringify(app.api.state()),id=app.api.active().id;app.api.openSettings();
+  for(const theme of ['dark','light']) {
+    app.elements['#settings'].listeners.click({target:{closest:()=>({dataset:{setting:'theme',themeValue:theme}})}});
+    assert.equal(app.root.dataset.theme,theme);assert.equal(JSON.parse(app.storage.getItem(memory.PREFERENCES_KEY)).theme,theme);
+    assert.equal(app.api.active().id,id);assert.equal(JSON.stringify(app.api.state()),original);
+  }
+});
+test('completing practice retains more than 20 score records for future charts',async()=>{
+  const history=Array.from({length:25},(_,i)=>({mode:'practice',count:10,score:80,at:Date.now()-i*86400000}));
+  const app=await application({stats:{},history,session:null,onboarded:true});
+  const current=app.api.store().profile(app.api.active().id);
+  current.data.session=engine.makeSession([bank.questions[0]],'practice',1);
+  current.data.session.answers[bank.questions[0].id]=bank.questions[0].answer;
+  app.api.loadMemory(current);app.api.finish();
+  assert.equal(app.api.state().history.length,26);assert.equal(app.api.state().history[0].score,100);
+  assert.match(app.api.insightsPage(),/練習日期/);assert.match(app.api.insightsPage(),/各難度答對率/);
+  assert.equal(app.storage.getItem(memory.LEGACY_KEY),app.original);
+});
+test('migrating an older unfinished exam preserves its original canonical option order',async()=>{
+  const session=engine.makeSession(bank.questions,'exam',20);delete session.optionOrder;
+  session.answers[session.ids[0]]=2;
+  const app=await application({stats:{},history:[],session,onboarded:true});
+  assert.deepEqual(Array.from(app.api.state().session.ids),session.ids);
+  assert.equal(app.api.state().session.answers[session.ids[0]],2);
+  for(const id of session.ids)assert.deepEqual(Array.from(app.api.state().session.optionOrder[id]),[0,1,2,3]);
+  assert.equal(app.storage.getItem(memory.LEGACY_KEY),app.original);
+});
