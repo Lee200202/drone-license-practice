@@ -40,11 +40,21 @@ export function practicePool(questions, stats, difficulty, filters) {
     (filters.scope !== 'wrong' || stats[q.id]?.wrong > 0) &&
     (filters.difficulty === 'all' || difficulty[q.id]?.level === filters.difficulty));
 }
-export function updateStats(stats, question, answer) {
+const DAY = 24 * 60 * 60 * 1000;
+const REVIEW_INTERVALS = [10 * 60 * 1000, DAY, 3 * DAY, 7 * DAY, 14 * DAY, 30 * DAY];
+export function updateStats(stats, question, answer, now = Date.now()) {
   if (!Number.isInteger(answer) || answer < 0 || answer > 3) return stats;
   const old = stats[question.id] || {attempts:0,wrong:0};
   const lastWrong = answer !== question.answer;
-  return {...stats, [question.id]:{attempts:old.attempts+1,wrong:old.wrong+Number(lastWrong),lastWrong,lastAnswer:answer}};
+  const oldLevel = Number.isInteger(old.reviewLevel) && old.reviewLevel>=0 && old.reviewLevel<=5 ? old.reviewLevel : 0;
+  const oldStreak = Number.isInteger(old.correctStreak) && old.correctStreak>=0 ? old.correctStreak : 0;
+  const scheduled = Number.isFinite(old.nextReviewAt) && old.nextReviewAt>0;
+  // Immediate re-answering does not advance the spaced-review level or postpone its due time.
+  const keepDue = !lastWrong && oldLevel>0 && scheduled && now<old.nextReviewAt;
+  const reviewLevel = lastWrong ? 0 : keepDue ? oldLevel : Math.min(5,oldLevel+1);
+  const nextReviewAt = keepDue ? old.nextReviewAt : now+REVIEW_INTERVALS[reviewLevel];
+  return {...stats, [question.id]:{attempts:old.attempts+1,wrong:old.wrong+Number(lastWrong),lastWrong,lastAnswer:answer,
+    correctStreak:lastWrong?0:oldStreak+1,reviewLevel,lastAnsweredAt:now,nextReviewAt}};
 }
 export function wrongDistribution(stats, ids = Object.keys(stats)) {
   const counts = [0,0,0];

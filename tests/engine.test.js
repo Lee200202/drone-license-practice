@@ -68,7 +68,8 @@ test('wrong count persists after a correct retry, with exact frequency buckets',
   stats=updateStats(stats,q,(q.answer+1)%4);
   stats=updateStats(stats,q,(q.answer+2)%4);
   stats=updateStats(stats,q,q.answer);
-  assert.deepEqual(stats[q.id],{attempts:3,wrong:2,lastWrong:false,lastAnswer:q.answer});
+  const {attempts,wrong,lastWrong,lastAnswer}=stats[q.id];
+  assert.deepEqual({attempts,wrong,lastWrong,lastAnswer},{attempts:3,wrong:2,lastWrong:false,lastAnswer:q.answer});
   for(let i=1;i<4;i++) for(let j=0;j<i;j++) stats=updateStats(stats,bank.questions[i],(bank.questions[i].answer+1)%4);
   assert.deepEqual(wrongDistribution(stats),{counts:[1,2,1],times:8,pending:3,total:4});
   assert.deepEqual(wrongDistribution(stats,[q.id]),{counts:[0,1,0],times:2,pending:0,total:1});
