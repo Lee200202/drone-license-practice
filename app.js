@@ -3,10 +3,16 @@ import { planLearning, selectLearning } from './scheduler.js';
 import { MemoryStore, MemoryConflictError, PROFILE_PREFIX, PREFERENCES_KEY, newId } from './memory.js';
 import { learningInsights, dayKey } from './insights.js';
 import { renderCharts } from './charts.js';
+import { CloudClient } from './cloud-client.js';
+import { CLOUD_API_URL } from './cloud-config.js';
+import { canonicalLearning,stableJSON,recordLearningAttempt } from './cloud-state.js';
+import { cloudCards } from './cloud-ui.js';
 
 const $ = (s) => document.querySelector(s);
 const main = $('#main');
-let memoryStore, activeMemory;
+let memoryStore, activeMemory, cloudClient;
+let cloudQuery='',cloudOffset=0,cloudNextOffset=null,cloudSearchTimer,cloudDirectoryVersion=0,cloudBootstrapping=false;
+const cloudStatuses=new Map();
 const escape = (s) => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let bank, lookup, difficulty, session = null, state = {}, storageOK = true, tutorialStep = 0;
 let bankPage = 1, bankQuery = '', bankChapter = 'all', bankWrong = false, reviewWrong = false, frequency = 'all';
@@ -19,14 +25,16 @@ function loadMemory(record) {
   state.history=Array.isArray(state.history)?state.history:[];
   session=validSession(state.session,bank.questions)?state.session:null;
   if(session&&!session.optionOrder)session.optionOrder=Object.fromEntries(session.ids.map(id=>[id,[0,1,2,3]]));
-  $('#active-memory-name').textContent=record.name;
+  $('#active-memory-name').textContent=record.cloud?.handle||record.name;
+  updateCloudLabel();
   $('#settings-open').disabled=false;
 }
 function save() {
   state.session=session;
   if(!memoryStore||!activeMemory)return false;
   try {
-    activeMemory=memoryStore.save(activeMemory.id,state,activeMemory.revision);storageOK=true;return true;
+    activeMemory=memoryStore.save(activeMemory.id,state,activeMemory.revision);storageOK=true;
+    if(activeMemory.cloud&&cloudClient)cloudClient.enqueue(activeMemory.id);return true;
   } catch(error) {
     storageOK=false;
     if(error instanceof MemoryConflictError) {
@@ -142,19 +150,63 @@ function bankView(wrong = false) {
   return `${pageHead(wrong?'錯題複習':'完整題庫',wrong?'答對後仍保留累計次數。':'官方原題與答案，共 388 題。')}${wrong?distribution():''}${wrong?`<div class="tabs frequency" aria-label="按答錯次數篩選">${[['all','全部'],['1','錯 1 次'],['2','錯 2 次'],['3','錯 3 次以上']].map(([key,label])=>`<button data-frequency="${key}" aria-pressed="${frequency===key}">${label}</button>`).join('')}</div>`:''}${wrong?`<div class="page-actions" style="margin-bottom:24px"><button class="primary" data-action="start-wrong" ${pool.length?'':'disabled'}>練習這些錯題（${pool.length} 題）</button><a class="button" href="#bank">完整題庫</a></div>`:''}<div class="toolbar"><label><span class="form-label">搜尋題目</span><input type="search" id="bank-search" placeholder="輸入關鍵字或題號，例如 1-20" value="${escape(bankQuery)}"></label><label><span class="form-label">章節</span><select id="bank-chapter">${chapterOptions()}</select></label></div><div class="section-heading"><p role="status">共 ${pool.length} 題 · 第 ${bankPage} / ${pages} 頁${wrong?` · 本頁 ${pageIds.length} 題，累計錯 ${pageDistribution.times} 次`:''}</p><a href="#about">題庫說明</a></div><div class="bank-list">${pool.length?pool.slice((bankPage-1)*20,bankPage*20).map(q => reviewItem(q,state.stats[q.id]?.lastAnswer)).join(''):`<div class="empty">${wrong?'目前沒有符合的錯題。':'找不到符合條件的題目。'}</div>`}</div><div class="pagination"><button data-bank-page="${bankPage-1}" ${bankPage===1?'disabled':''}>上一頁</button><span>${bankPage} / ${pages}</span><button data-bank-page="${bankPage+1}" ${bankPage===pages?'disabled':''}>下一頁</button></div>`;
 }
 function about() {
-  return `${pageHead('題庫與測驗說明')}<article class="prose"><p>本網站收錄交通部民用航空局「遙控無人機普通操作證學科測驗題庫」115 年 2 月 2 日版，於 2026 年 12 月 3 日核對官方下載頁。官方頁面當時未列出更新的普通操作證題庫。</p><div class="chapter-list">${bank.chapters.map(c => `<div class="chapter"><h3>${escape(c.title)}</h3><strong>${c.count}<small>題</small></strong></div>`).join('')}</div><h2>模擬測驗規則</h2><table><tbody><tr><th>題數</th><td>20 題，四選一單選</td></tr><tr><th>時間</th><td>30 分鐘，到時自動交卷</td></tr><tr><th>配分</th><td>每題 5 分，滿分 100 分</td></tr><tr><th>及格標準</th><td>80 分，至少答對 16 題</td></tr></tbody></table><p>規則依據民航局《遙控無人機操作證測驗與給證須知》113 年 12 月 1 日版，第 7 頁「首次學科測驗」。本站依個人作答紀錄抽出 20 題，新題優先、難度盡量均衡，並加強錯題、少練題與到期複習。這是學習用模擬，抽題方式及章節配比不代表正式測驗。答錯或未作答皆為 0 分。</p><h2>官方原始資料</h2><ul><li><a href="https://www.caa.gov.tw/Article.aspx?a=3833&lang=1" target="_blank" rel="noopener">民航局題庫下載頁</a></li><li><a href="./sources/bank-1150202.pdf" target="_blank" rel="noopener">普通操作證題庫 PDF（115.02.02）</a></li><li><a href="./sources/bank-1150202.odt">普通操作證題庫 ODT（115.02.02）</a></li><li><a href="https://www.caa.gov.tw/Article.aspx?a=3792&lang=1" target="_blank" rel="noopener">測驗與給證須知官方頁面</a></li><li><a href="./sources/exam-guide-1131201.pdf" target="_blank" rel="noopener">測驗與給證須知 PDF（113.12.01）</a></li></ul><p>題幹、選項及答案來自官方 ODT 原檔，保留章節與原題號。題目著作權及開放使用依<a href="https://www.caa.gov.tw/Article.aspx?a=1433&lang=1" target="_blank" rel="noopener">民航局政府網站資料開放宣告</a>及原始資料標示辦理。本網站與民航局無隸屬關係，亦不提供官方報名或發證服務。</p><h2>難度分級</h2><p>本站按題型估計：簡單為定義與直接辨識；基礎為單一觀念與因果關係；困難為條件比較、數字門檻、反向題或操縱判斷。共簡單 153 題、基礎 114 題、困難 121 題。這不是民航局官方分級，也不是實測答對率。難度標籤與分級理由獨立儲存，不改寫官方題目。</p><h2>智慧抽題</h2><p>快速練習與模擬測驗都採用難度均衡及個人化複習。混合練習新題足夠時，舊題不超過新題的一半；新題不足時改以少練題、錯題與到期題補足，交卷後會說明。只練新題、只練錯題與指定單一難度則依你的選擇抽題。題目不足以同時滿足難度及新舊比例時，在比例限制內盡量平衡，交卷後顯示說明。</p><p>答對後逐步拉長複習間隔；答錯縮短間隔，連續答對及多次答對會降低出現機率，同日立即重練不會連續升級複習間隔。舊紀錄保留，過去未記錄的時間不補造。這是參考間隔複習研究的本站規則，並非已驗證的最佳學習模型。<a href="https://doi.org/10.1073/pnas.1815156116" target="_blank" rel="noopener">研究來源</a></p><h2>你的紀錄</h2><p>每次快速練習作答或模擬考交卷時，累計答錯次數；同份作答回看不會重複累計。未作答以 0 分計分，但不記為答錯次數。答對後保留歷史錯題與次數。「未作答題」指尚無作答紀錄，抽到但跳過不算已作答。每張記憶卡的作答、錯題與測驗紀錄分開儲存在目前瀏覽器。更換裝置、使用無痕模式或清除瀏覽器資料可能使紀錄消失。模擬考開始後不暫停，離開頁面與重新整理仍繼續計時。</p><p>可在右上角設定建立、命名、切換及匯出記憶卡。網站不提供刪除或清空記憶卡；清除瀏覽器資料仍會影響本機紀錄，請定期匯出備份。</p></article>`;
+  return `${pageHead('題庫與測驗說明')}<article class="prose"><p>本網站收錄交通部民用航空局「遙控無人機普通操作證學科測驗題庫」115 年 2 月 2 日版，於 2026 年 12 月 3 日核對官方下載頁。官方頁面當時未列出更新的普通操作證題庫。</p><div class="chapter-list">${bank.chapters.map(c => `<div class="chapter"><h3>${escape(c.title)}</h3><strong>${c.count}<small>題</small></strong></div>`).join('')}</div><h2>模擬測驗規則</h2><table><tbody><tr><th>題數</th><td>20 題，四選一單選</td></tr><tr><th>時間</th><td>30 分鐘，到時自動交卷</td></tr><tr><th>配分</th><td>每題 5 分，滿分 100 分</td></tr><tr><th>及格標準</th><td>80 分，至少答對 16 題</td></tr></tbody></table><p>規則依據民航局《遙控無人機操作證測驗與給證須知》113 年 12 月 1 日版，第 7 頁「首次學科測驗」。本站依個人作答紀錄抽出 20 題，新題優先、難度盡量均衡，並加強錯題、少練題與到期複習。這是學習用模擬，抽題方式及章節配比不代表正式測驗。答錯或未作答皆為 0 分。</p><h2>官方原始資料</h2><ul><li><a href="https://www.caa.gov.tw/Article.aspx?a=3833&lang=1" target="_blank" rel="noopener">民航局題庫下載頁</a></li><li><a href="./sources/bank-1150202.pdf" target="_blank" rel="noopener">普通操作證題庫 PDF（115.02.02）</a></li><li><a href="./sources/bank-1150202.odt">普通操作證題庫 ODT（115.02.02）</a></li><li><a href="https://www.caa.gov.tw/Article.aspx?a=3792&lang=1" target="_blank" rel="noopener">測驗與給證須知官方頁面</a></li><li><a href="./sources/exam-guide-1131201.pdf" target="_blank" rel="noopener">測驗與給證須知 PDF（113.12.01）</a></li></ul><p>題幹、選項及答案來自官方 ODT 原檔，保留章節與原題號。題目著作權及開放使用依<a href="https://www.caa.gov.tw/Article.aspx?a=1433&lang=1" target="_blank" rel="noopener">民航局政府網站資料開放宣告</a>及原始資料標示辦理。本網站與民航局無隸屬關係，亦不提供官方報名或發證服務。</p><h2>難度分級</h2><p>本站按題型估計：簡單為定義與直接辨識；基礎為單一觀念與因果關係；困難為條件比較、數字門檻、反向題或操縱判斷。共簡單 153 題、基礎 114 題、困難 121 題。這不是民航局官方分級，也不是實測答對率。難度標籤與分級理由獨立儲存，不改寫官方題目。</p><h2>智慧抽題</h2><p>快速練習與模擬測驗都採用難度均衡及個人化複習。混合練習新題足夠時，舊題不超過新題的一半；新題不足時改以少練題、錯題與到期題補足，交卷後會說明。只練新題、只練錯題與指定單一難度則依你的選擇抽題。題目不足以同時滿足難度及新舊比例時，在比例限制內盡量平衡，交卷後顯示說明。</p><p>答對後逐步拉長複習間隔；答錯縮短間隔，連續答對及多次答對會降低出現機率，同日立即重練不會連續升級複習間隔。舊紀錄保留，過去未記錄的時間不補造。這是參考間隔複習研究的本站規則，並非已驗證的最佳學習模型。<a href="https://doi.org/10.1073/pnas.1815156116" target="_blank" rel="noopener">研究來源</a></p><h2>你的紀錄</h2><p>每次快速練習作答或模擬考交卷時，累計答錯次數；同份作答回看不會重複累計。未作答以 0 分計分，但不記為答錯次數。答對後保留歷史錯題與次數。「未作答題」指尚無作答紀錄，抽到但跳過不算已作答。每個共用 ID 的完整作答、錯題與統計公開儲存於雲端，任何人搜尋並選取後都可繼續作答。跨裝置請選相同 ID；離線作答先保留本機，連線後同步。本機備份與尚未公開的卡片只存於目前瀏覽器。模擬考開始後不暫停，離開頁面與重新整理仍繼續計時。</p><p>可在右上角設定建立、命名、切換及匯出記憶卡。網站不提供刪除或清空記憶卡；清除瀏覽器資料仍會影響本機紀錄，請定期匯出備份。</p></article>`;
 }
 function insightsPage() {
   return pageHead('練習統計',`記憶卡：${escape(activeMemory.name)}`)+renderCharts(learningInsights(state,difficulty.questions),activeMemory.name);
 }
 function settingsMessage(message) {const element=$('#settings-message');if(element)element.textContent=message;}
+function updateCloudLabel() {
+  if(!activeMemory)return;
+  const status=cloudStatuses.get(activeMemory.id);
+  const text=activeMemory.cloud?.handle||activeMemory.name;
+  const label=activeMemory.cloud ? ({synced:'已同步',syncing:'同步中',offline:'離線保留',pending:'待同步'}[status]||(activeMemory.cloud.pending?'待同步':'已連結')) : '';
+  $('#active-memory-name').textContent=text+(label?' · '+label:'');
+}
+async function refreshCloudDirectory() {
+  if(!cloudClient||!$('#cloud-directory'))return;
+  const generation=++cloudDirectoryVersion;
+  try {
+    const page=await cloudClient.list(cloudQuery,cloudOffset);
+    if(generation!==cloudDirectoryVersion||!$('#cloud-directory'))return;
+    cloudNextOffset=page.nextOffset;
+    $('#cloud-directory').innerHTML=cloudCards(page.items||[],activeMemory.cloud?.id);
+    if($('#cloud-page-info'))$('#cloud-page-info').textContent=`第 ${Math.floor(cloudOffset/20)+1} 頁`;
+    if($('#cloud-prev'))$('#cloud-prev').disabled=cloudOffset===0;
+    if($('#cloud-next'))$('#cloud-next').disabled=cloudNextOffset===null;
+  }catch(error){if(generation===cloudDirectoryVersion&&$('#cloud-directory'))$('#cloud-directory').innerHTML=`<p class="hint">${escape(error.message)} 本機記憶仍可使用。</p>`;}
+}
 function renderSettings() {
   const profiles=memoryStore.list(),theme=document.documentElement.dataset.theme||'light';
   $('#settings').innerHTML=`<div class="settings-heading"><h2 id="settings-title">設定</h2><button class="quiet" data-setting="close" aria-label="關閉設定">✕</button></div>
     <section class="settings-section"><button class="quiet" data-setting="help">本頁使用教學</button><h3>外觀</h3><div class="theme-choices"><button data-setting="theme" data-theme-value="light" aria-pressed="${theme==='light'}">☀ 淺色</button><button data-setting="theme" data-theme-value="dark" aria-pressed="${theme==='dark'}">☾ 深色</button></div></section>
-    <section class="settings-section"><div class="section-heading"><h3>選擇本次記憶卡</h3><button class="quiet" data-setting="rename">重新命名目前卡片</button></div><div class="memory-cards">${profiles.map(p=>`<label class="memory-card ${p.id===activeMemory.id?'selected':''}"><input type="radio" name="memory-choice" value="${escape(p.id)}" ${p.id===activeMemory.id?'checked':''}><strong>${escape(p.name)}</strong><small>記憶碼 ${escape(p.id.slice(0,8).toUpperCase())}</small><span>${Object.keys(p.data.stats||{}).length} 題紀錄 · ${Array.isArray(p.data.history)?p.data.history.length:0} 次交卷</span></label>`).join('')}<button class="memory-add" data-setting="new" aria-label="新增記憶卡" title="新增記憶卡">＋</button></div>
-    <form id="memory-name-form" hidden><label for="memory-name">記憶卡名稱</label><div class="memory-name-row"><input id="memory-name" name="name" type="text" maxlength="40" required autocomplete="off"><button class="primary" type="submit" id="memory-name-submit">建立</button><button type="button" class="quiet" data-setting="cancel-name">取消</button></div></form><p class="fine">本機記憶卡可改名與勾選切換，不提供刪除或清空。切換會保留作答，模擬考持續計時。</p></section>
-    <section class="settings-section"><h3>備份與移轉</h3><div class="backup-actions"><button data-setting="export-current">匯出目前記憶</button><button data-setting="export-all">匯出全部記憶</button><button data-setting="import">匯入記憶</button></div><input type="file" id="memory-import" accept="application/json,.json" hidden><p class="fine">匯入會新增卡片，不覆蓋現有記憶。紀錄僅在此瀏覽器；清除瀏覽器資料仍可能移除紀錄，請定期備份。</p><p class="device-code">此瀏覽器裝置碼：${escape(memoryStore.deviceId)}</p></section><p id="settings-message" role="status"></p>`;
+    ${cloudClient?`<section class="settings-section"><h3>共用記憶 · 選取後繼續作答</h3><p class="public-memory-note">完整作答與統計皆公開；任何人選取後都能繼續作答。不提供刪除或清空。</p><div id="cloud-directory"><p class="fine">正在載入共用記憶…</p></div><label for="cloud-search" class="form-label cloud-search-label">搜尋命名 ID</label><input type="search" id="cloud-search" placeholder="輸入自己的名字或 ID，例如 HSUN" value="${escape(cloudQuery)}"><div class="cloud-pagination"><button type="button" id="cloud-prev" data-setting="cloud-prev" ${cloudOffset===0?'disabled':''}>上一頁</button><span id="cloud-page-info">第 ${Math.floor(cloudOffset/20)+1} 頁</span><button type="button" id="cloud-next" data-setting="cloud-next" disabled>下一頁</button></div></section>`:''}
+    <section class="settings-section"><div class="section-heading"><h3>${cloudClient?'此裝置的記憶與備份':'選擇本次記憶卡'}</h3><button class="quiet" data-setting="rename">重新命名本機卡片</button></div><div class="memory-cards">${profiles.map(p=>`<label class="memory-card ${p.id===activeMemory.id?'selected':''}"><input type="radio" name="memory-choice" value="${escape(p.id)}" ${p.id===activeMemory.id?'checked':''}><strong>${escape(p.name)}</strong><small>${p.cloud?'共用 ID：'+escape(p.cloud.handle):'本機記憶碼 '+escape(p.id.slice(0,8).toUpperCase())}</small><span>${Object.keys(p.data.stats||{}).length} 題紀錄 · ${Array.isArray(p.data.history)?p.data.history.length:0} 次交卷</span></label>`).join('')}${cloudClient?'':'<button class="memory-add" data-setting="new" aria-label="新增記憶卡" title="新增記憶卡">＋</button>'}</div>
+    <form id="memory-name-form" hidden><label for="memory-name" id="memory-name-label">${cloudClient?'唯一命名 ID':'記憶卡名稱'}</label><div class="memory-name-row"><input id="memory-name" name="name" type="text" maxlength="40" required autocomplete="off"><button class="primary" type="submit" id="memory-name-submit">建立</button><button type="button" class="quiet" data-setting="cancel-name">取消</button></div></form><p class="fine">本機備份與匯入資料不會被覆蓋。切換會保留作答，模擬考持續計時。共用 ID 建立後固定，本機卡片可另外改名。</p></section>
+    <section class="settings-section"><h3>備份與移轉</h3><div class="backup-actions">${cloudClient&&!activeMemory.cloud?'<button data-setting="publish">將目前記憶公開共用</button>':''}${activeMemory.cloud?'<button data-setting="sync-now">立即同步</button>':''}<button data-setting="export-current">匯出目前記憶</button><button data-setting="export-all">匯出全部記憶</button><button data-setting="import">匯入記憶</button></div><input type="file" id="memory-import" accept="application/json,.json" hidden><p class="fine">匯入會新增本機卡片，不覆蓋現有記憶。共用記憶連線後自動同步，本機也會保留備份。</p><p class="device-code">此瀏覽器裝置碼：${escape(memoryStore.deviceId)}</p></section><p id="settings-message" role="status"></p>`;
+  if(cloudClient)refreshCloudDirectory();
+}
+function initializeCloud() {
+  if(!CLOUD_API_URL)return;
+  cloudClient=new CloudClient(memoryStore,{url:CLOUD_API_URL,
+    onChange(record){
+      if(record.id!==activeMemory?.id)return;
+      const changed=stableJSON(canonicalLearning(state))!==stableJSON(canonicalLearning(record.data));
+      loadMemory(record);if(changed)render();
+    },
+    onStatus(id,status,message){cloudStatuses.set(id,status);updateCloudLabel();if($('#settings').open){if(message&&id===activeMemory?.id)settingsMessage(message);if(status==='synced')refreshCloudDirectory();}}
+  });
+  const tick=async()=>{
+    const hsun=memoryStore.list().find(p=>p.name.normalize('NFKC').toLowerCase()==='hsun');
+    if(hsun&&!hsun.cloud&&!cloudBootstrapping) {
+      cloudBootstrapping=true;
+      try{await cloudClient.bootstrapHSUN();}catch(error){cloudStatuses.set(hsun.id,'offline');if($('#settings').open)settingsMessage(error.message);}
+      finally{cloudBootstrapping=false;}
+    }
+    if(activeMemory?.cloud)cloudClient.sync(activeMemory.id).catch(()=>{});
+  };
+  tick();setInterval(tick,15000);window.addEventListener('online',tick);
+  for(const p of memoryStore.list())if(p.cloud?.pending)cloudClient.enqueue(p.id);
 }
 function openSettings() {
   if(!memoryStore||!activeMemory)return;
@@ -187,29 +239,52 @@ $('#settings').addEventListener('click',e=>{
       const theme=button.dataset.themeValue==='dark'?'dark':'light';
       document.documentElement.dataset.theme=theme;
       localStorage.setItem(PREFERENCES_KEY,JSON.stringify({theme}));renderSettings();
-    } else if(action==='new'||action==='rename') {
+    } else if(action==='new'||action==='rename'||action==='publish') {
       const form=$('#memory-name-form');form.hidden=false;form.dataset.mode=action;
-      $('#memory-name').value=action==='rename'?activeMemory.name:'';
-      $('#memory-name-submit').textContent=action==='rename'?'儲存名稱':'建立記憶卡';$('#memory-name').focus();
+      $('#memory-name').value=action==='rename'||action==='publish'?activeMemory.name:'';
+      if($('#memory-name-label'))$('#memory-name-label').textContent=action==='rename'?'本機卡片名稱':cloudClient?'唯一公開命名 ID':'記憶卡名稱';
+      $('#memory-name-submit').textContent=action==='rename'?'儲存名稱':action==='publish'?'公開共用':cloudClient?'建立共用 ID':'建立記憶卡';$('#memory-name').focus();
     } else if(action==='cancel-name')$('#memory-name-form').hidden=true;
     else if(action==='export-current')exportMemories();
     else if(action==='export-all')exportMemories(true);
     else if(action==='import')$('#memory-import').click();
+    else if(action==='cloud-prev'){cloudOffset=Math.max(0,cloudOffset-20);refreshCloudDirectory();}
+    else if(action==='cloud-next'&&cloudNextOffset!==null){cloudOffset=cloudNextOffset;refreshCloudDirectory();}
+    else if(action==='sync-now'&&activeMemory.cloud){cloudClient.sync(activeMemory.id).then(()=>settingsMessage('同步完成。')).catch(error=>settingsMessage(error.message));}
   } catch(error) {settingsMessage(error.message||'無法完成操作；原有記憶仍保留。');}
 });
-$('#settings').addEventListener('submit',e=>{
+$('#settings').addEventListener('submit',async e=>{
   if(e.target.id!=='memory-name-form')return;e.preventDefault();
   try {
     if(e.target.dataset.mode==='rename') {
       if(!save())throw new Error('請先匯出目前記憶，再處理儲存空間或同步問題。');
       loadMemory(memoryStore.rename(activeMemory.id,$('#memory-name').value));render();renderSettings();settingsMessage('名稱已更新，記憶碼與紀錄保持相同。');
+    } else if(cloudClient) {
+      const name=$('#memory-name').value;
+      $('#memory-name-submit').disabled=true;
+      try {
+        if(e.target.dataset.mode==='publish') {
+          if(!save())throw new Error('目前記憶尚未安全儲存，請先匯出備份。');
+          await cloudClient.publish(activeMemory.id,name);
+        }else {const remote=await cloudClient.create(name);await cloudClient.join(remote.id);}
+        renderSettings();settingsMessage('共用記憶已建立。可在其他裝置搜尋此 ID，選取後繼續作答。');
+      }finally{if($('#memory-name-submit'))$('#memory-name-submit').disabled=false;}
     } else {
       memoryStore.create($('#memory-name').value);renderSettings();settingsMessage('已新增空白記憶卡，勾選卡片即可使用。');
     }
   } catch(error) {settingsMessage(error.message);}
 });
 $('#settings').addEventListener('change',async e=>{
-  if(e.target.name==='memory-choice') {
+  if(e.target.name==='cloud-choice') {
+    try {
+      if(!save())throw new Error('目前記憶尚未安全儲存，請先匯出備份。');
+      settingsMessage('正在讀取共用記憶…');
+      const chosen=await cloudClient.join(e.target.value);
+      loadMemory(memoryStore.activate(chosen.id));reviewWrong=false;bankQuery='';bankChapter='all';frequency='all';bankPage=1;
+      $('#settings').close();go('home');notify(`已選取共用 ID：${activeMemory.cloud.handle}`);
+    }catch(error){settingsMessage(error.message);}
+  } else if(e.target.name==='memory-choice') {
+
     try {
       if(e.target.value===activeMemory.id)return;
       if(!save())throw new Error('目前記憶尚未安全儲存，請先匯出備份再切換。');
@@ -223,6 +298,11 @@ $('#settings').addEventListener('change',async e=>{
       const imported=memoryStore.import(await file.text());renderSettings();settingsMessage(`已新增 ${imported.length} 張匯入卡片；勾選後使用。目前記憶未被覆蓋。`);
     } catch(error) {renderSettings();settingsMessage(`${error.message} 原有記憶未變更；若儲存空間不足，請先匯出備份。`);}
   }
+});
+$('#settings').addEventListener('input',e=>{
+  if(e.target.id!=='cloud-search')return;
+  cloudQuery=e.target.value;cloudOffset=0;clearTimeout(cloudSearchTimer);
+  cloudSearchTimer=setTimeout(refreshCloudDirectory,250);
 });
 window.addEventListener('storage',e=>{
   if(e.key===PREFERENCES_KEY) {
@@ -254,7 +334,7 @@ function updateTimer() {
   const timer = $('#timer');
   if (timer) { timer.textContent = `${String(Math.floor(seconds/60)).padStart(2,'0')}:${String(seconds%60).padStart(2,'0')}`; timer.classList.toggle('urgent',seconds<=300); }
 }
-function record(q, answer) { state.stats=updateStats(state.stats,q,answer); }
+function record(q, answer) { state=recordLearningAttempt(state,session,q,answer); }
 function start(pool, mode, count, source = 'normal', filters = {}) {
   if (!pool.length) { notify('目前沒有可練習的題目。'); return; }
   const proceed = () => {
@@ -435,7 +515,7 @@ try {
   difficulty=await difficultyResponse.json();
   memoryStore=new MemoryStore(localStorage,{questions:bank.questions});
   loadMemory(memoryStore.initialize());
-  save();render();
+  save();render();initializeCloud();
   if (!state.onboarded && !(session && !session.finished)) tutorial();
 } catch (error) {
   main.innerHTML = `<div class="empty"><h1>暫時無法載入</h1><p>${escape(error.message||'請確認網路連線後重新整理。')}</p><p>原有本機資料不會被刪除。</p><button id="reload">重新載入</button>${memoryStore?'<button id="raw-export">匯出原始資料</button>':''}</div>`;

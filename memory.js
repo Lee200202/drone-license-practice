@@ -1,3 +1,4 @@
+import {canonicalLearning,emptyLearning,mergeLearning,stableJSON} from './cloud-state.js';
 export const LEGACY_KEY='preflight-v1';
 export const MEMORY_KEY='preflight-memory-v2';
 export const PROFILE_PREFIX=MEMORY_KEY+':profile:';
@@ -120,11 +121,35 @@ export class MemoryStore {
   create(name) {return this.append(name,{stats:{},history:[],session:null,onboarded:true});}
   save(id,data,expectedRevision) {
     const old=this.profile(id);if(old.revision!==expectedRevision)throw new MemoryConflictError();
-    const next={...old,data:clone(data),updatedAt:this.now(),revision:old.revision+1};
+    const cloud=old.cloud?{...old.cloud,pending:stableJSON(canonicalLearning(data))!==stableJSON(old.cloud.baseData)}:null;
+    const next={...old,data:clone(data),...(cloud?{cloud}:{}),updatedAt:this.now(),revision:old.revision+1};
     this.storage.setItem(PROFILE_PREFIX+id,JSON.stringify(next));return next;
   }
   rename(id,name) {
     const old=this.profile(id),next={...old,name:memoryName(name),updatedAt:this.now(),revision:old.revision+1};
+    this.storage.setItem(PROFILE_PREFIX+id,JSON.stringify(next));return next;
+  }
+  connectCloud(id,remote,upload=true) {
+    const p=this.profile(id);
+    if(p.cloud&&p.cloud.id!==remote.id)throw new Error('這張本機卡已連結其他共用 ID，未變更連結。');
+    if(p.cloud)return p;
+    return this.acceptCloud(id,remote,upload?emptyLearning():canonicalLearning(p.data));
+  }
+  acceptCloud(id,remote,baseData,{mutationId=null}={}) {
+    const old=this.profile(id);
+    if(old.cloud&&old.cloud.version>remote.version)return old;
+    const data={...old.data,...mergeLearning(baseData||old.cloud?.baseData||emptyLearning(),old.data,remote.data)};
+    const cloud={...old.cloud,id:remote.id,handle:remote.handle,version:remote.version,baseData:canonicalLearning(remote.data),
+      pending:stableJSON(canonicalLearning(data))!==stableJSON(canonicalLearning(remote.data)),lastSyncedAt:this.now()};
+    if(!mutationId||cloud.inFlight?.mutationId===mutationId)delete cloud.inFlight;
+    const next={...old,data,cloud,updatedAt:this.now(),revision:old.revision+1};
+    this.storage.setItem(PROFILE_PREFIX+id,JSON.stringify(next));return next;
+  }
+  prepareCloudWrite(id,mutationId) {
+    const old=this.profile(id);if(!old.cloud)throw new Error('這張卡尚未連結共用記憶。');
+    if(old.cloud.inFlight)return old;
+    const inFlight={mutationId,baseVersion:old.cloud.version,baseData:old.cloud.baseData,snapshot:canonicalLearning(old.data)};
+    const next={...old,cloud:{...old.cloud,inFlight,pending:true},revision:old.revision+1};
     this.storage.setItem(PROFILE_PREFIX+id,JSON.stringify(next));return next;
   }
   export(ids) {

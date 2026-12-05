@@ -1,0 +1,9 @@
+{
+  "$schema": "https://raw.githubusercontent.com/cloudflare/workers-sdk/main/packages/wrangler/config-schema.json",
+  "name": "drone-license-memory-api",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-05",
+  "account_id": "16fb254d3f4a2b6351ca6e5a4bec4edf",
+  "workers_dev": true,
+  "d1_databases": [{"binding":"DB","database_name":"drone-license-memories","database_id":"8a8a7090-0c3f-499b-ba5e-781ad0545f70"}]
+}
