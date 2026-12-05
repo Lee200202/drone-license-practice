@@ -50,15 +50,15 @@ test('starting over does not replace an active session before the existing confi
 test('difficulty stays hidden throughout practice/exam answering and appears only after submission',()=>{
   const c=context(),q=bank.questions[0];
   c.session=makeSession([q],'practice',1);
-  assert.doesNotMatch(c.quiz(),/class="difficulty /);
+  assert.doesNotMatch(c.quiz(),/class="difficulty |wrong-count|累計錯/);
   c.session.answers[q.id]=q.answer;
-  assert.doesNotMatch(c.quiz(),/class="difficulty /);
-  c.session.finished=true;assert.match(c.quiz(),/class="difficulty /);
+  assert.doesNotMatch(c.quiz(),/class="difficulty |wrong-count|累計錯/);
+  c.session.finished=true;assert.match(c.quiz(),/class="difficulty /);assert.match(c.quiz(),/累計錯/);
   c.session=makeSession(bank.questions,'exam',20);
-  assert.doesNotMatch(c.quiz(),/class="difficulty /);
+  assert.doesNotMatch(c.quiz(),/class="difficulty |wrong-count|累計錯/);
   const id=c.session.ids[0];c.session.answers[id]=c.lookup.get(id).answer;
-  assert.doesNotMatch(c.quiz(),/class="difficulty /);
-  c.session.finished=true;assert.match(c.quiz(),/class="difficulty /);
+  assert.doesNotMatch(c.quiz(),/class="difficulty |wrong-count|累計錯/);
+  c.session.finished=true;assert.match(c.quiz(),/class="difficulty /);assert.match(c.quiz(),/累計錯/);
 });
 test('new/review labels and selection distribution appear only in submitted results',()=>{
   const c=context();
