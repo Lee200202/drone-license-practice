@@ -10,7 +10,10 @@ CREATE TABLE IF NOT EXISTS memories (
   attempts_total INTEGER NOT NULL DEFAULT 0,
   wrong_total INTEGER NOT NULL DEFAULT 0,
   sessions_total INTEGER NOT NULL DEFAULT 0,
-  score_average INTEGER
+  score_average INTEGER,
+  key_hash TEXT,
+  fail_count INTEGER NOT NULL DEFAULT 0,
+  fail_started_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS memory_versions (
   memory_id TEXT NOT NULL REFERENCES memories(id),

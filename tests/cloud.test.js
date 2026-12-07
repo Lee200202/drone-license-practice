@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 import worker from '../backend/worker.js';
 import {MemoryStore} from '../memory.js';
 import {makeSession} from '../engine.js';
-import {CloudClient} from '../cloud-client.js';
+import {CloudClient,deriveMemoryKey} from '../cloud-client.js';
 import {emptyLearning,canonicalLearning,mergeLearning,recordLearningAttempt,cloudHandle,stableJSON} from '../cloud-state.js';
 import {cloudCards} from '../cloud-ui.js';
 
@@ -31,12 +31,17 @@ class Storage {
   constructor(){this.map=new Map();}get length(){return this.map.size;}key(i){return [...this.map.keys()][i]??null;}
   getItem(k){return this.map.get(k)??null;}setItem(k,v){this.map.set(k,String(v));}
 }
+const PASSWORD='test-pass-1234',KEY='a'.repeat(64);
+const sha256=async text=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)))].map(b=>b.toString(16).padStart(2,'0')).join('');
 function service() {
   const DB=new D1(),fetch=(url,init={})=>worker.fetch(new Request(url,init),{DB});
-  const call=async(path,{method='GET',data,headers={}}={})=>{
-    const res=await fetch('https://cloud.test'+path,{method,headers:{...headers,...(data?{'Content-Type':'application/json'}:{})},...(data?{body:JSON.stringify(data)}:{})});
+  const call=async(path,{method='GET',data,headers={},key=KEY}={})=>{
+    const body=data&&method==='POST'&&!('key'in data)?{...data,key}:data;
+    const res=await fetch('https://cloud.test'+path,{method,headers:{...headers,...(key?{'X-Memory-Key':key}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
     return {status:res.status,data:res.status===204?null:await res.json(),headers:res.headers};
-  };return {DB,fetch,call};
+  };
+  const setKey=async(id,key)=>DB.sqlite.prepare('UPDATE memories SET key_hash=? WHERE id=?').run(await sha256(key),id);
+  return {DB,fetch,call,setKey};
 }
 function device(svc) {
   const store=new MemoryStore(new Storage(),{questions:bank.questions});store.initialize();
@@ -91,7 +96,7 @@ test('public writers cannot lower counters, erase history, or forge correctness 
 });
 test('two independent device caches synchronize the same shared profile',async()=>{
   const svc=service(),a=device(svc),b=device(svc);
-  const remote=await a.client.create('跨裝置');const pa=await a.client.join(remote.id),pb=await b.client.join(remote.id);
+  const remote=await a.client.create('跨裝置',PASSWORD);const pa=await a.client.join(remote.id),pb=await b.client.join(remote.id,{handle:remote.handle,password:PASSWORD});
   attempt(a.store,pa.id,bank.questions[0],bank.questions[0].answer);
   await a.client.sync(pa.id);await b.client.sync(pb.id);
   assert.equal(b.store.profile(pb.id).data.stats['1-1'].attempts,1);
@@ -99,7 +104,7 @@ test('two independent device caches synchronize the same shared profile',async()
 });
 test('simultaneous independent answers merge without overwriting either device',async()=>{
   const svc=service(),a=device(svc),b=device(svc);
-  const remote=await a.client.create('同時作答'),pa=await a.client.join(remote.id),pb=await b.client.join(remote.id);
+  const remote=await a.client.create('同時作答',PASSWORD),pa=await a.client.join(remote.id),pb=await b.client.join(remote.id,{handle:remote.handle,password:PASSWORD});
   attempt(a.store,pa.id,bank.questions[0],0);attempt(b.store,pb.id,bank.questions[1],1);
   await a.client.sync(pa.id);await b.client.sync(pb.id);await a.client.sync(pa.id);
   const state=(await a.client.get(remote.id)).data;
@@ -109,7 +114,7 @@ test('simultaneous independent answers merge without overwriting either device',
 });
 test('the same practice answer submitted from two devices is counted exactly once',async()=>{
   const svc=service(),a=device(svc),b=device(svc);
-  const remote=await a.client.create('同題去重'),pa=await a.client.join(remote.id),pb=await b.client.join(remote.id),q=bank.questions[0];
+  const remote=await a.client.create('同題去重',PASSWORD),pa=await a.client.join(remote.id),pb=await b.client.join(remote.id,{handle:remote.handle,password:PASSWORD}),q=bank.questions[0];
   attempt(a.store,pa.id,q,q.answer,'shared-session');attempt(b.store,pb.id,q,(q.answer+1)%4,'shared-session');
   await a.client.sync(pa.id);await b.client.sync(pb.id);
   const state=(await b.client.get(remote.id)).data;
@@ -117,7 +122,7 @@ test('the same practice answer submitted from two devices is counted exactly onc
   assert.equal(state.session.answers[q.id],q.answer);
 });
 test('a lost acknowledgement retries the persisted request ID without doubling statistics',async()=>{
-  const svc=service(),a=device(svc),remote=await a.client.create('重送測試'),p=await a.client.join(remote.id);
+  const svc=service(),a=device(svc),remote=await a.client.create('重送測試',PASSWORD),p=await a.client.join(remote.id);
   attempt(a.store,p.id,bank.questions[0],0);
   let lose=true;const original=svc.fetch;
   a.client.fetchFn=async(url,init)=>{const response=await original(url,init);if(lose&&init.method==='PUT'){lose=false;throw new Error('response lost');}return response;};
@@ -127,7 +132,7 @@ test('a lost acknowledgement retries the persisted request ID without doubling s
   const state=(await a.client.get(remote.id)).data;assert.equal(state.stats['1-1'].attempts,1);assert.equal(a.store.profile(p.id).cloud.pending,false);
 });
 test('offline answers stay in local storage and synchronize after reconnect',async()=>{
-  const svc=service(),a=device(svc),remote=await a.client.create('離線測試'),p=await a.client.join(remote.id);
+  const svc=service(),a=device(svc),remote=await a.client.create('離線測試',PASSWORD),p=await a.client.join(remote.id);
   attempt(a.store,p.id,bank.questions[0],0);
   a.client.fetchFn=async()=>{throw new Error('offline');};await assert.rejects(a.client.sync(p.id),/離線/);
   assert.equal(a.store.profile(p.id).data.stats['1-1'].attempts,1);
@@ -135,6 +140,7 @@ test('offline answers stay in local storage and synchronize after reconnect',asy
 });
 test('HSUN first migration keeps local fields and does not republish an imported copy',async()=>{
   const svc=service(),a=device(svc),local=a.store.active();a.store.rename(local.id,'HSUN');
+  const hsunKey=await deriveMemoryKey('HSUN',PASSWORD);await svc.setKey('hsun-shared-memory',hsunKey);a.client.keys.set('hsun-shared-memory',hsunKey);
   const p=a.store.profile(local.id),data={...p.data,stats:{'1-1':{attempts:10,wrong:3,lastAnswer:0,lastWrong:true}},extra:{kept:true}};
   a.store.save(p.id,data,p.revision);
   await a.client.bootstrapHSUN();
@@ -172,4 +178,32 @@ test('default timers are called unbound, so enqueue works in browsers', () => {
     client.enqueue('a');client.enqueue('a');
     assert.deepEqual(calls,['set','clear','set']);
   } finally {[globalThis.setTimeout,globalThis.clearTimeout]=originals;}
+});
+
+test('reads and writes need the right password; the directory stays public and wrong guesses are throttled',async()=>{
+  const svc=service(),p=(await svc.call('/memories',{method:'POST',data:{handle:'有密碼',data:emptyLearning()}})).data.memory;
+  assert.equal((await svc.call('/memories?q='+encodeURIComponent('有密碼'),{key:null})).data.items[0].handle,'有密碼');
+  assert.equal((await svc.call('/memories/'+p.id,{key:null})).data.code,'PASSWORD_REQUIRED');
+  const wrong=await svc.call('/memories/'+p.id,{key:'b'.repeat(64)});assert.equal(wrong.status,401);assert.equal(wrong.data.code,'PASSWORD_WRONG');
+  const write=await svc.call('/memories/'+p.id,{method:'PUT',key:'b'.repeat(64),data:{baseVersion:1,mutationId:'no-password-write',data:emptyLearning()}});
+  assert.equal(write.status,401);
+  assert.equal((await svc.call('/memories/'+p.id+'/versions',{key:null})).status,401);
+  assert.equal((await svc.call('/memories/'+p.id)).status,200);
+  assert.ok(!('key_hash'in(await svc.call('/memories/'+p.id)).data.memory));
+  assert.equal((await svc.call('/memories',{method:'POST',key:null,data:{handle:'無密碼',key:'short',data:emptyLearning()}})).status,400);
+  for(let i=0;i<20;i++)await svc.call('/memories/'+p.id,{key:'c'.repeat(64)});
+  const locked=await svc.call('/memories/'+p.id);assert.equal(locked.status,429);assert.equal(locked.data.code,'PASSWORD_LOCKED');
+});
+test('a device without the password keeps answers locally and syncs after unlocking',async()=>{
+  const svc=service(),a=device(svc),b=device(svc);
+  const remote=await a.client.create('解鎖同步',PASSWORD),pa=await a.client.join(remote.id);
+  await assert.rejects(b.client.join(remote.id,{handle:remote.handle,password:'wrong-pass'}),/密碼不正確/);
+  assert.equal(b.client.hasKey(remote.id),false);
+  const pb=await b.client.join(remote.id,{handle:remote.handle,password:PASSWORD});
+  b.client.keys.forget(remote.id);
+  attempt(b.store,pb.id,bank.questions[0],0);
+  await assert.rejects(b.client.sync(pb.id),/密碼/);assert.equal(b.statuses.at(-1)[1],'locked');
+  assert.equal(b.store.profile(pb.id).data.stats['1-1'].attempts,1);
+  await b.client.join(remote.id,{handle:remote.handle,password:PASSWORD});
+  await a.client.sync(pa.id);assert.equal(a.store.profile(pa.id).data.stats['1-1'].attempts,1);
 });

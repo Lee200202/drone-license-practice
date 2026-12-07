@@ -4,11 +4,14 @@ import {canonicalLearning,cloudHandle,assertAppendOnly,learningPatch,stableJSON}
 
 const SITE='https://lee200202.github.io';
 const MAX_BYTES=1536*1024;
+const KEY_HEADER='X-Memory-Key',KEY_PATTERN=/^[0-9a-f]{64}$/;
+const FAIL_LIMIT=20,FAIL_WINDOW=15*60*1000;
+const ALLOW_HEADERS='Content-Type, '+KEY_HEADER;
 const known=new Map(bank.questions.map(q=>[q.id,q]));
 function response(request,value,status=200) {
   const origin=request.headers.get('Origin');
   return Response.json(value,{status,headers:{'Access-Control-Allow-Origin':origin===SITE||/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(origin||'')?origin:SITE,
-    'Access-Control-Allow-Methods':'GET, POST, PUT, OPTIONS','Access-Control-Allow-Headers':'Content-Type','Cache-Control':'no-store','Vary':'Origin'}});
+    'Access-Control-Allow-Methods':'GET, POST, PUT, OPTIONS','Access-Control-Allow-Headers':ALLOW_HEADERS,'Cache-Control':'no-store','Vary':'Origin'}});
 }
 function dto(row,full=true) {
   const data=full?JSON.parse(row.data_json):null;
@@ -40,13 +43,34 @@ async function body(request) {
   const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
   return JSON.parse(new TextDecoder().decode(bytes));
 }
+async function sha256(text) {
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map(b=>b.toString(16).padStart(2,'0')).join('');
+}
+function sameText(a,b){if(a.length!==b.length)return false;let diff=0;for(let i=0;i<a.length;i++)diff|=a.charCodeAt(i)^b.charCodeAt(i);return diff===0;}
+// The browser stretches the password with PBKDF2; the database keeps only a SHA-256 of that key.
+// Returns null when allowed, otherwise the error response.
+async function checkKey(request,env,row) {
+  const now=Date.now(),windowOpen=row.fail_started_at&&now-row.fail_started_at<FAIL_WINDOW;
+  if(windowOpen&&row.fail_count>=FAIL_LIMIT)return response(request,{error:'密碼錯誤次數過多，請 15 分鐘後再試。',code:'PASSWORD_LOCKED'},429);
+  const key=request.headers.get(KEY_HEADER)||'';
+  if(!row.key_hash)return response(request,{error:'這份共用記憶尚未設定密碼，暫時無法使用。',code:'PASSWORD_NOT_SET'},403);
+  if(!key)return response(request,{error:'請輸入這份共用記憶的密碼。',code:'PASSWORD_REQUIRED'},401);
+  if(KEY_PATTERN.test(key)&&sameText(await sha256(key),row.key_hash)) {
+    if(row.fail_count)await env.DB.prepare('UPDATE memories SET fail_count=0,fail_started_at=NULL WHERE id=?').bind(row.id).run();
+    return null;
+  }
+  await env.DB.prepare(windowOpen?'UPDATE memories SET fail_count=fail_count+1 WHERE id=?':'UPDATE memories SET fail_count=1,fail_started_at=? WHERE id=?')
+    .bind(...(windowOpen?[row.id]:[now,row.id])).run();
+  return response(request,{error:'密碼不正確。',code:'PASSWORD_WRONG'},401);
+}
 async function getRow(db,id){return db.prepare('SELECT * FROM memories WHERE id=?').bind(id).first();}
 export default {
   async fetch(request,env) {
     const url=new URL(request.url),path=url.pathname.replace(/\/$/,'');
     const origin=request.headers.get('Origin');
     if(origin&&origin!==SITE&&!/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(origin))return response(request,{error:'不支援的網站來源。'},403);
-    if(request.method==='OPTIONS')return new Response(null,{status:204,headers:{'Access-Control-Allow-Origin':origin||SITE,'Access-Control-Allow-Methods':'GET, POST, PUT, OPTIONS','Access-Control-Allow-Headers':'Content-Type','Vary':'Origin'}});
+    if(request.method==='OPTIONS')return new Response(null,{status:204,headers:{'Access-Control-Allow-Origin':origin||SITE,'Access-Control-Allow-Methods':'GET, POST, PUT, OPTIONS','Access-Control-Allow-Headers':ALLOW_HEADERS,'Vary':'Origin'}});
     try {
       if(path==='/health'&&request.method==='GET')return response(request,{ok:true,service:'drone-license-memory',schema:1});
       if(path==='/memories'&&request.method==='GET') {
@@ -57,10 +81,11 @@ export default {
       }
       if(path==='/memories'&&request.method==='POST') {
         const input=await body(request),{handle,key}=cloudHandle(input.handle),data=validData(input.data||{}),id=crypto.randomUUID(),now=Date.now();
-        const json=JSON.stringify(data),mutation=crypto.randomUUID();
+        if(!KEY_PATTERN.test(input.key||''))throw new Error('請為共用記憶設定密碼。');
+        const json=JSON.stringify(data),mutation=crypto.randomUUID(),keyHash=await sha256(input.key);
         try {
           await env.DB.batch([
-            env.DB.prepare('INSERT INTO memories(id,handle,handle_key,data_json,created_at,updated_at,attempts_total,wrong_total,sessions_total,score_average) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(id,handle,key,json,now,now,...summary(data)),
+            env.DB.prepare('INSERT INTO memories(id,handle,handle_key,data_json,created_at,updated_at,attempts_total,wrong_total,sessions_total,score_average,key_hash) VALUES(?,?,?,?,?,?,?,?,?,?,?)').bind(id,handle,key,json,now,now,...summary(data),keyHash),
             env.DB.prepare('INSERT INTO memory_versions(memory_id,version,mutation_id,patch_json,created_at) VALUES(?,1,?,?,?)').bind(id,mutation,json,now)
           ]);
         }catch(error){if(/UNIQUE constraint.*handle_key/i.test(error.message))return response(request,{error:'這個命名 ID 已存在，請選用其他名稱，或搜尋後直接使用既有記憶。',code:'HANDLE_TAKEN'},409);throw error;}
@@ -69,6 +94,7 @@ export default {
       const match=path.match(/^\/memories\/([A-Za-z0-9-]{1,80})(?:\/(versions))?$/);
       if(match) {
         const id=match[1],oldRow=await getRow(env.DB,id);if(!oldRow)return response(request,{error:'找不到這份記憶。'},404);
+        if(['GET','PUT'].includes(request.method)){const denied=await checkKey(request,env,oldRow);if(denied)return denied;}
         if(request.method==='GET'&&match[2]==='versions') {
           const rows=await env.DB.prepare('SELECT version,mutation_id,created_at FROM memory_versions WHERE memory_id=? ORDER BY version DESC LIMIT 50').bind(id).all();
           return response(request,{items:rows.results});
