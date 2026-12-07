@@ -154,3 +154,11 @@ test('three-way rebase keeps legacy last-answer metadata and remains a no-op aft
   const merged=mergeLearning(emptyLearning(),local,emptyLearning());assert.equal(merged.stats['1-1'].lastAnswer,3);
   const ack=mergeLearning(merged,merged,merged);assert.equal(stableJSON(ack),stableJSON(canonicalLearning(merged)));
 });
+
+test('default fetch is called unbound, as browsers require', async () => {
+  const svc=service(),original=globalThis.fetch;
+  // Browsers throw "Illegal invocation" when window.fetch runs with another `this`.
+  globalThis.fetch=function(url,init){if(this!==undefined&&this!==globalThis)throw new TypeError('Illegal invocation');return svc.fetch(url,init);};
+  try{const client=new CloudClient({},{url:'https://cloud.test'});assert.ok(Array.isArray((await client.list('')).items));}
+  finally{globalThis.fetch=original;}
+});

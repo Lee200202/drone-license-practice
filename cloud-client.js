@@ -4,7 +4,7 @@ export class CloudAPIError extends Error {
   constructor(message,status=0,payload={}){super(message);this.status=status;this.payload=payload;}
 }
 export class CloudClient {
-  constructor(store,{url,fetchFn=globalThis.fetch,onChange=()=>{},onStatus=()=>{},idFactory=()=>crypto.randomUUID(),schedule=setTimeout,cancel=clearTimeout}={}) {
+  constructor(store,{url,fetchFn=(...args)=>globalThis.fetch(...args),onChange=()=>{},onStatus=()=>{},idFactory=()=>crypto.randomUUID(),schedule=setTimeout,cancel=clearTimeout}={}) {
     this.store=store;this.url=url?.replace(/\/$/,'');this.fetchFn=fetchFn;this.onChange=onChange;this.onStatus=onStatus;
     this.idFactory=idFactory;this.schedule=schedule;this.cancel=cancel;this.running=new Map();this.timers=new Map();
   }
