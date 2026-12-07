@@ -162,3 +162,14 @@ test('default fetch is called unbound, as browsers require', async () => {
   try{const client=new CloudClient({},{url:'https://cloud.test'});assert.ok(Array.isArray((await client.list('')).items));}
   finally{globalThis.fetch=original;}
 });
+
+test('default timers are called unbound, so enqueue works in browsers', () => {
+  const originals=[globalThis.setTimeout,globalThis.clearTimeout],calls=[];
+  const strict=name=>function(...args){if(this!==undefined&&this!==globalThis)throw new TypeError('Illegal invocation');calls.push(name);return name==='set'?7:undefined;};
+  globalThis.setTimeout=strict('set');globalThis.clearTimeout=strict('clear');
+  try {
+    const store={profile:()=>({cloud:{id:'x'}})},client=new CloudClient(store,{url:'https://cloud.test'});
+    client.enqueue('a');client.enqueue('a');
+    assert.deepEqual(calls,['set','clear','set']);
+  } finally {[globalThis.setTimeout,globalThis.clearTimeout]=originals;}
+});
